@@ -8,70 +8,57 @@ from ._common import (
     DEFAULT_REDACT_KEYS,
     DEFAULT_TRACE_ID_HEADERS,
 )
-from .aiohttp_audit import (
-    create_aiohttp_trace_config,
-    instrument_aiohttp,
-    uninstrument_aiohttp,
-)
-from .asgi import (
+from .server import (
     DEFAULT_FASTAPI_EXCLUDE_PATHS,
     DEFAULT_STARLETTE_EXCLUDE_PATHS,
+    AccessLogMiddleware,
     instrument_app,
     instrument_fastapi,
     instrument_starlette,
 )
-from .clients import (
-    instrument_http_clients,
-    uninstrument_http_clients,
-)
-from .http_audit import OutboundAuditConfig
-from .httpx2_audit import (
+from .client import (
     AsyncAuditHttpx2Transport,
-    AuditHttpx2Transport,
-    instrument_httpx2,
-    uninstrument_httpx2,
-)
-from .httpx_audit import (
-    AsyncAuditTransport,
-    AuditTransport,
-    instrument_httpx,
-    uninstrument_httpx,
-)
-from .middleware import AccessLogMiddleware
-from .niquests_audit import (
     AsyncAuditNiquestsSession,
-    AuditNiquestsSession,
-    instrument_niquests,
-    uninstrument_niquests,
-)
-from .requests_audit import (
+    AsyncAuditTransport,
     AuditHTTPAdapter,
-    AuditSession,
-    instrument_requests,
-    uninstrument_requests,
-)
-from .urllib3_audit import (
+    AuditHttpx2Transport,
+    AuditNiquestsSession,
     AuditPoolManager,
+    AuditSession,
+    AuditTransport,
+    OutboundAuditConfig,
+    create_aiohttp_trace_config,
+    instrument_aiohttp,
+    instrument_http_clients,
+    instrument_httpx,
+    instrument_httpx2,
+    instrument_niquests,
+    instrument_requests,
+    instrument_urllib,
     instrument_urllib3,
+    uninstrument_aiohttp,
+    uninstrument_http_clients,
+    uninstrument_httpx,
+    uninstrument_httpx2,
+    uninstrument_niquests,
+    uninstrument_requests,
+    uninstrument_urllib,
     uninstrument_urllib3,
 )
-from .urllib_audit import (
-    instrument_urllib,
-    uninstrument_urllib,
-)
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "__version__",
-    # Inbound ASGI / FastAPI / Starlette
-    "AccessLogMiddleware",
+    # Shared defaults
     "DEFAULT_BODY_CONTENT_TYPES",
     "DEFAULT_FASTAPI_EXCLUDE_PATHS",
     "DEFAULT_OUTBOUND_TRACE_HEADER",
     "DEFAULT_REDACT_KEYS",
     "DEFAULT_STARLETTE_EXCLUDE_PATHS",
     "DEFAULT_TRACE_ID_HEADERS",
+    # Inbound ASGI / FastAPI / Starlette
+    "AccessLogMiddleware",
     "instrument_app",
     "instrument_fastapi",
     "instrument_starlette",

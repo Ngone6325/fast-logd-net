@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Iterable, MutableMapping, Optional,
 
 import fast_logd
 
-from ._common import (
+from .._common import (
     BODYLESS_METHODS,
     DEFAULT_BODY_CONTENT_TYPES,
     DEFAULT_REDACT_KEYS,

@@ -13,13 +13,13 @@ import urllib.request
 from contextvars import ContextVar
 from typing import Any, Optional
 
-from ._common import (
+from .._common import (
     BODYLESS_METHODS,
     BoundedBodyBuffer,
     capture_bytes_payload,
     headers_to_raw_pairs,
 )
-from .http_audit import OutboundAuditConfig
+from .config import OutboundAuditConfig
 
 _IN_URLLIB_AUDIT: ContextVar[bool] = ContextVar("fast_logd_in_urllib_audit", default=False)
 _PATCH_LOCK = threading.RLock()

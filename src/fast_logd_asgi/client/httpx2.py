@@ -7,13 +7,13 @@ import threading
 import time
 from typing import Any, AsyncIterator, Iterator, Optional
 
-from ._common import (
+from .._common import (
     BODYLESS_METHODS,
     BoundedBodyBuffer,
     capture_bytes_payload,
     headers_to_raw_pairs,
 )
-from .http_audit import OutboundAuditConfig
+from .config import OutboundAuditConfig
 
 try:
     import httpx2 as _httpx2

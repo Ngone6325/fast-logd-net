@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .aiohttp_audit import instrument_aiohttp, uninstrument_aiohttp
-from .http_audit import OutboundAuditConfig
-from .httpx2_audit import instrument_httpx2, uninstrument_httpx2
-from .httpx_audit import instrument_httpx, uninstrument_httpx
-from .niquests_audit import instrument_niquests, uninstrument_niquests
-from .requests_audit import instrument_requests, uninstrument_requests
-from .urllib3_audit import instrument_urllib3, uninstrument_urllib3
-from .urllib_audit import instrument_urllib, uninstrument_urllib
+from .aiohttp import instrument_aiohttp, uninstrument_aiohttp
+from .config import OutboundAuditConfig
+from .httpx import instrument_httpx, uninstrument_httpx
+from .httpx2 import instrument_httpx2, uninstrument_httpx2
+from .niquests import instrument_niquests, uninstrument_niquests
+from .requests import instrument_requests, uninstrument_requests
+from .urllib import instrument_urllib, uninstrument_urllib
+from .urllib3 import instrument_urllib3, uninstrument_urllib3
 
 
 def instrument_http_clients(

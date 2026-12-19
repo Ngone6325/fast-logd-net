@@ -6,12 +6,12 @@ import threading
 import time
 from typing import Any, Optional
 
-from ._common import (
+from .._common import (
     BODYLESS_METHODS,
     BoundedBodyBuffer,
     headers_to_raw_pairs,
 )
-from .http_audit import OutboundAuditConfig
+from .config import OutboundAuditConfig
 
 try:
     import aiohttp as _aiohttp

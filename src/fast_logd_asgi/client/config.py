@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import fast_logd
 
-from ._common import (
+from .._common import (
     DEFAULT_BODY_CONTENT_TYPES,
     DEFAULT_OUTBOUND_TRACE_HEADER,
     DEFAULT_REDACT_KEYS,
