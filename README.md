@@ -2,25 +2,23 @@
 
 **English** | [简体中文](README_CN.md)
 
-High-performance **pure ASGI 3.0** access & audit logging middleware for **FastAPI, Starlette, Litestar**, and any ASGI application — powered by **[fast-logd](https://github.com/Ngone6325/fast-logd)**'s Rust off-GIL background thread.
+High-performance **inbound ASGI & outbound HTTP audit logging** for Python — powered by **[fast-logd](https://github.com/Ngone6325/fast-logd)**'s Rust off-GIL background thread:
+
+- **Inbound (ASGI 3.0)**: Zero-double-read access & bidirectional audit middleware for **FastAPI, Starlette, Litestar**, and any ASGI 3.0 app.
+- **Outbound (HTTP Clients)**: Both one-line global instrumentation and explicit per-client adapters for **`httpx` (sync & async), `requests`, and `aiohttp`**.
+- **End-to-End Trace Propagation**: Extracts/generates `X-Request-ID` on inbound requests → binds `fast_logd.TRACE_ID` for business `logging` → automatically injects `X-Request-ID` into outgoing `httpx` / `requests` / `aiohttp` calls.
 
 ---
 
-## Why `fast-logd-asgi`?
+## Highlights
 
-Replacing Uvicorn's synchronous access log or writing custom `BaseHTTPMiddleware` logging in FastAPI usually causes two hidden production regressions:
-
-1. **`BaseHTTPMiddleware` double-buffers request bodies** and breaks `StreamingResponse` / Server-Sent Events (SSE).
-2. **Parsing & masking sensitive JSON fields** (`password`, `token`, `secret`, `authorization`, `cookie`) on the Python asyncio event loop blocks concurrent requests and inflates P99 latency.
-
-`fast-logd-asgi` keeps the ASGI hot path feather-light:
-
-- **Pure ASGI 3.0 pass-through `receive_tap`**: Zero double reads; natively supports `StreamingResponse`, SSE, and WebSockets.
-- **100% Off-GIL redaction & formatting**: Raw ASGI `(header_name, header_value)` byte tuples and captured JSON/form body bytes are handed directly to `fast_logd.LogClient.emit_event()`. JSON parsing, recursive case-insensitive secret masking, safe UTF-8 truncation, and text/JSONL rendering all run on `fast-logd`'s Rust background thread.
-- **Zero-leak oversize protection**: When `redact_sensitive=True` and a payload exceeds `max_body_bytes`, buffering stops immediately and the partial payload is omitted rather than logging unparseable mid-JSON fragments that could leak a secret.
-- **Automatic Trace ID lifecycle**: Extracts incoming `X-Request-ID` / `X-Trace-ID` (or generates a 32-char hex ID via Rust `next_trace_id()`), binds `fast_logd.TRACE_ID` for all downstream `logging` calls, and injects `x-request-id` on responses.
-- **Production ergonomics**: Route template extraction (`/orders/{order_id}`), slow-request escalation (`slow_request_ms`), probe path exclusion (`/health`, `/metrics`), status-based log levels (`2xx/3xx -> INFO`, `4xx -> WARNING`, `5xx -> ERROR` with collapsed clean tracebacks), and `X-Forwarded-For` proxy support.
-- **Zero framework lock-in**: Pure Python (`py3-none-any.whl`) with zero runtime dependency on FastAPI or Starlette. Compatible with Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
+- **100% Off-GIL Bidirectional Redaction**: Request headers, response headers, URL credentials & query parameters (`?api_key=...&token=...`), and nested JSON / form request & response bodies are all recursively masked, safely UTF-8 truncated, and rendered (text + JSONL) on `fast-logd`'s Rust background thread.
+- **Zero-Leak Oversize Protection**: When `redact_sensitive=True` and a payload exceeds `max_body_bytes` / `max_response_body_bytes`, buffering stops immediately and the partial payload is omitted instead of logging truncated mid-JSON fragments that could leak secrets.
+- **Zero Double Reads & Streaming Safe**:
+  - Inbound uses pure ASGI 3.0 pass-through `receive_tap` / `send_wrapper` (never `BaseHTTPMiddleware`), natively supporting `StreamingResponse`, SSE, and WebSockets.
+  - Outbound handles `httpx` `client.stream()`, `requests` `stream=True` / file-like uploads, and `aiohttp` streaming responses without eagerly buffering large downloads into memory.
+- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.4.0`. Optional integration with FastAPI, Starlette, httpx, requests, and aiohttp on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
+- **Production Polish**: Route templates (`/orders/{order_id}`), slow-request escalation (`slow_request_ms`), status/error log levels (`2xx/3xx -> INFO`, `4xx -> WARNING`, `5xx` & network errors -> `ERROR` with clean collapsed tracebacks), automatic suppression of `httpx`'s built-in unredacted INFO logger, double-audit guards, and lowercase JSONL header keys.
 
 ---
 
@@ -32,28 +30,30 @@ pip install fast-logd-asgi
 uv pip install fast-logd-asgi
 ```
 
-Requires `fast-logd >= 0.3.0` (installed automatically or from [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
+Requires `fast-logd >= 0.4.0` (prebuilt wheels available on [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
 
 ---
 
 ## Quickstart
 
-### 1. Start the `fast-logd` daemon
+### 1. Start the `fast-logd` daemon (optional if only logging to `stdout`)
 
 ```bash
 fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
 ```
 
-### 2. One-Line FastAPI Instrumentation
+### 2. Full Inbound FastAPI + Outbound HTTP Client Tracing
 
 ```python
 import logging
+import httpx
 from fastapi import FastAPI
-from fast_logd_asgi import instrument_fastapi
+from fast_logd_asgi import instrument_fastapi, instrument_http_clients
 
-logger = logging.getLogger("api.orders")
+logger = logging.getLogger("api.checkout")
 app = FastAPI()
 
+# 1) Inbound FastAPI audit (request + response off-GIL redaction + shutdown flush)
 instrument_fastapi(
     app,
     file="logs/api.log",
@@ -62,18 +62,37 @@ instrument_fastapi(
     retention="7 days",
     compression="gz",
     log_headers=("user-agent", "content-type", "authorization"),
+    log_response_headers=("content-type", "set-cookie"),
     log_body=True,
+    log_response_body=True,
     max_body_bytes=4096,
     redact_sensitive=True,
     slow_request_ms=500.0,
 )
 
+# 2) One-line outbound auditing for all installed clients (httpx / requests / aiohttp)
+instrument_http_clients(
+    log_request_headers=("authorization", "content-type", "x-request-id"),
+    log_response_headers=("content-type", "set-cookie"),
+    log_request_body=True,
+    log_response_body=True,
+    redact_sensitive=True,
+    slow_request_ms=500.0,
+    exclude_hosts=("127.0.0.1:8848",),
+)
 
-@app.get("/orders/{order_id}")
-async def get_order(order_id: int):
-    # Automatically inherits the request's trace_id!
-    logger.info("fetching order_id=%d", order_id)
-    return {"order_id": order_id}
+
+@app.post("/checkout")
+async def checkout(payload: dict):
+    # Inbound access log, business logger, and outbound HTTP call all share the same trace_id!
+    logger.info("starting checkout")
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(
+            "https://pay.internal/v1/charge?api_key=sk_live_123",
+            headers={"Authorization": "Bearer secret-tok"},
+            json={"order_id": 1001, "password": "pwd"},
+        )
+    return {"payment": resp.json()}
 ```
 
 Run with multiple workers and disable Uvicorn's slower built-in access log:
@@ -82,13 +101,84 @@ Run with multiple workers and disable Uvicorn's slower built-in access log:
 uvicorn app:app --workers 4 --no-access-log
 ```
 
-### 3. Starlette Integration (`instrument_starlette` or `Middleware`)
+---
+
+## Outbound HTTP Client Instrumentation (Global vs Explicit)
+
+Every supported client provides both **zero-code global patching** and **explicit per-instance wrappers** (with built-in double-audit guards):
+
+### `httpx` (Sync `Client` & Async `AsyncClient`)
+
+```python
+import httpx
+from fast_logd_asgi import (
+    AuditTransport,
+    AsyncAuditTransport,
+    instrument_httpx,
+    uninstrument_httpx,
+)
+
+# Option A: Global instrumentation (automatically suppresses httpx's raw INFO URL logger)
+instrument_httpx(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# Option B: Explicit per-client transport wrapper
+sync_client = httpx.Client(transport=AuditTransport(log_request_body=True, log_response_body=True))
+async_client = httpx.AsyncClient(
+    transport=AsyncAuditTransport(log_request_body=True, log_response_body=True)
+)
+```
+
+### `requests` (`requests.get/post` & `Session`)
+
+```python
+import requests
+from fast_logd_asgi import (
+    AuditSession,
+    AuditHTTPAdapter,
+    instrument_requests,
+    uninstrument_requests,
+)
+
+# Option A: Global instrumentation (covers requests.get/post, Sessions, and third-party SDKs)
+instrument_requests(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# Option B: Explicit AuditSession or mountable AuditHTTPAdapter
+with AuditSession(log_request_body=True, log_response_body=True) as sess:
+    sess.post("https://api.example.com/orders", json={"secret": "xxx"})
+
+sess2 = requests.Session()
+sess2.mount("https://", AuditHTTPAdapter(log_response_body=True))
+```
+
+### `aiohttp` (`ClientSession`)
+
+```python
+import aiohttp
+from fast_logd_asgi import (
+    create_aiohttp_trace_config,
+    instrument_aiohttp,
+    uninstrument_aiohttp,
+)
+
+# Option A: Global instrumentation (auto-injected into every new ClientSession)
+instrument_aiohttp(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# Option B: Explicit TraceConfig
+tc = create_aiohttp_trace_config(log_request_body=True, log_response_body=True)
+async with aiohttp.ClientSession(trace_configs=[tc]) as session:
+    async with session.post("https://api.example.com/pay", json={"token": "abc"}) as resp:
+        data = await resp.json()
+```
+
+---
+
+## Starlette / Pure ASGI Integration
 
 ```python
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from fast_logd_asgi import instrument_starlette
+from fast_logd_asgi import AccessLogMiddleware, instrument_starlette
 
 async def get_user(request):
     return JSONResponse({"id": request.path_params["user_id"]})
@@ -100,31 +190,8 @@ instrument_starlette(
     rotation="100 MB, 00:00",
     compression="gz",
     log_body=True,
+    log_response_body=True,
     redact_sensitive=True,
-)
-```
-
-### 4. Explicit Pure ASGI Middleware (Litestar / Starlette / Custom Lifespan)
-
-```python
-import fast_logd
-from fast_logd_asgi import AccessLogMiddleware, DEFAULT_REDACT_KEYS
-
-fast_logd.configure(file="logs/api.log", rotation="100 MB, 00:00", compression="gz")
-fast_logd.add_file("logs/api.jsonl", level="INFO", serialize=True)
-
-app.add_middleware(
-    AccessLogMiddleware,
-    logger_name="asgi.access",
-    log_headers=True,
-    log_body=True,
-    max_body_bytes=4096,
-    redact_sensitive=True,
-    redact_keys=(*DEFAULT_REDACT_KEYS, "id_card", "phone"),
-    slow_request_ms=300.0,
-    exclude_paths=("/health", "/metrics"),
-    exclude_prefixes=("/static/",),
-    trust_proxy_headers=True,
 )
 ```
 
@@ -132,38 +199,51 @@ app.add_middleware(
 
 ## Output Examples
 
-**Human-readable text sink (`logs/api.log`)**:
+**Human-readable text sink (inbound + business + outbound correlated by `trace_id`)**:
 ```text
-2026-12-19 14:35:01.102 | INFO     | trace=req-101 | pid=8412 | api.orders:28 - fetching order_id=42
-2026-12-19 14:35:01.104 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /login 200 1.42ms client=127.0.0.1 headers={"authorization":"******","user-agent":"httpx"} body={"password":"******","username":"alice"}
+2026-12-19 15:20:01.102 | INFO     | trace=req-101 | pid=8412 | api.checkout:34 - starting checkout
+2026-12-19 15:20:01.115 | INFO     | trace=req-101 | pid=8412 | http.client - httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms request_headers={"authorization":"******","x-request-id":"req-101"} request_body={"order_id":1001,"password":"******"} response_body={"access_token":"******","ok":true}
+2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /checkout 200 14.12ms client=127.0.0.1 body={"item":"book","password":"******"} response_body={"payment":{"ok":true}}
 ```
 
-**Structured JSONL sink (`logs/api.jsonl`, ideal for ELK / Loki / Vector)**:
+**Structured JSONL sink (`serialize=True`, normalized lowercase header keys for ELK / Loki / Vector)**:
 ```json
-{"ts":"2026-12-19T14:35:01.104+08:00","level":"INFO","pid":8412,"trace_id":"req-101","logger":"asgi.access","msg":"POST /login 200 1.42ms client=127.0.0.1","method":"POST","path":"/login","route":"/login","status":200,"duration_ms":1.42,"client_ip":"127.0.0.1","client_port":54321,"headers":{"authorization":"******","user-agent":"httpx"},"body":{"password":"******","username":"alice"}}
+{"ts":"2026-12-19T15:20:01.115+08:00","level":"INFO","pid":8412,"trace_id":"req-101","logger":"http.client","msg":"httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms","direction":"outbound","library":"httpx","method":"POST","url":"https://pay.internal/v1/charge?api_key=******","host":"pay.internal","path":"/v1/charge","status":200,"duration_ms":12.4,"request_headers":{"authorization":"******","x-request-id":"req-101"},"request_body":{"order_id":1001,"password":"******"},"response_body":{"access_token":"******","ok":true}}
 ```
 
 ---
 
-## Configuration Reference (`AccessLogMiddleware`)
+## Configuration Reference
+
+### Inbound (`AccessLogMiddleware` / `instrument_fastapi` / `instrument_starlette`)
 
 | Parameter | Default | Description |
 |---|---|---|
 | `logger_name` | `"asgi.access"` | Logger name for routing/filtering in `fast-logd` |
 | `trace_id_headers` | `("x-request-id", "x-trace-id")` | Incoming request headers checked for trace ID |
 | `response_trace_header` | `"x-request-id"` | Response header injected with active trace ID (`None` disables) |
-| `log_headers` | `False` | `False`, `True` (all headers), or whitelist iterable e.g. `("user-agent", "authorization")` |
-| `log_body` | `False` | Tap request body via pass-through `receive_tap` (non-GET JSON/form/text) |
-| `max_body_bytes` | `4096` | Max bytes buffered/logged per request body |
-| `redact_sensitive` | `True` | Off-GIL recursive masking of sensitive keys in headers & JSON/form body |
-| `redact_keys` | `DEFAULT_REDACT_KEYS` | Case-insensitive sensitive key substrings |
-| `redact_mask` | `"******"` | Replacement string for redacted values |
-| `slow_request_ms` | `None` | Escalate requests slower than threshold (ms) to `WARNING` with `slow=true` |
-| `warn_on_4xx` | `True` | Log `4xx` responses at `WARNING` (`False` logs at `INFO`) |
-| `exclude_paths` | `()` | Exact paths excluded from access logging (e.g. `"/health"`) |
-| `exclude_prefixes` | `()` | Path prefixes excluded from access logging (e.g. `"/static/"`) |
-| `trust_proxy_headers` | `False` | Extract client IP from `X-Forwarded-For` / `X-Real-IP` |
-| `clean_traceback` | `True` | Collapse ASGI framework frames on unhandled `500` exceptions |
+| `log_headers` / `log_response_headers` | `False` | `False`, `True`, or header whitelist iterable |
+| `log_body` / `log_response_body` | `False` | Tap request / response bodies via pass-through ASGI hooks |
+| `max_body_bytes` / `max_response_body_bytes` | `4096` | Max bytes buffered/logged per body (safely omitted when redacting) |
+| `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | Off-GIL recursive masking for query strings, headers, and JSON/form bodies |
+| `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Escalate slow requests / `4xx` responses to `WARNING` |
+| `exclude_paths` / `exclude_prefixes` | `()` | Exact or prefix paths excluded from access logging |
+| `trust_proxy_headers` / `clean_traceback` | `False` / `True` | Extract client IP from `X-Forwarded-For`; collapse ASGI frames on `500` |
+
+### Outbound (`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_requests` / `instrument_aiohttp`)
+
+| Parameter | Default | Description |
+|---|---|---|
+| `logger_name` | `"http.client"` | Outbound logger name (can be routed to a dedicated file sink) |
+| `propagate_trace_header` | `"x-request-id"` | Outgoing header injected with active `trace_id` (`None` disables) |
+| `generate_trace_id_if_missing` | `False` | Auto-generate a `trace_id` when called outside an inbound request context |
+| `log_request_headers` / `log_response_headers` | `False` | `False`, `True`, or header whitelist (normalized to lowercase in JSONL) |
+| `log_request_body` / `log_response_body` | `False` | Off-GIL bidirectional body auditing (safely skips upload/download streams) |
+| `max_body_bytes` / `max_response_body_bytes` | `4096` | Byte cap for request / response body capture |
+| `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | Off-GIL redaction for URL userinfo/query, headers, and JSON/form payloads |
+| `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Slow downstream escalation and `4xx` level control |
+| `exclude_hosts` / `exclude_url_prefixes` | `()` | Skip specific hosts (e.g. discovery/heartbeat endpoints) or URL prefixes |
+| `suppress_httpx_logger` (`instrument_httpx` only) | `True` | Raises stdlib `"httpx"` logger to `WARNING` to prevent duplicate unredacted URL logs |
 
 ---
 

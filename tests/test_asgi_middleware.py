@@ -44,8 +44,8 @@ def test_fastapi_access_log_trace_propagation_and_route_template(daemon: DaemonH
     json_log = daemon.log_dir / "access.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO")
-    fast_logd.add_file(json_log, level="INFO", serialize=True)
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
 
     app = FastAPI()
     app.add_middleware(AccessLogMiddleware)
@@ -91,8 +91,8 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
     json_log = daemon.log_dir / "audit.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO")
-    fast_logd.add_file(json_log, level="INFO", serialize=True)
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
 
     app = FastAPI()
     app.add_middleware(
@@ -246,8 +246,8 @@ def test_exclude_paths_slow_requests_4xx_and_unhandled_500(daemon: DaemonHandle)
     json_log = daemon.log_dir / "levels.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO")
-    fast_logd.add_file(json_log, level="INFO", serialize=True)
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
 
     app = FastAPI()
     app.add_middleware(
@@ -483,3 +483,84 @@ def test_instrument_starlette_preserves_lifespan_and_flushes(daemon: DaemonHandl
     assert events == ["start", "stop"]
     assert fast_logd.get_client() is None
     assert "GET /ping 200" in st_log.read_text(encoding="utf-8")
+
+
+def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle) -> None:
+    from fastapi.responses import JSONResponse, Response
+
+    text_log = daemon.log_dir / "inbound_bidi.log"
+    json_log = daemon.log_dir / "inbound_bidi.jsonl"
+
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
+
+    app = FastAPI()
+    app.add_middleware(
+        AccessLogMiddleware,
+        log_headers=("authorization", "content-type"),
+        log_response_headers=("set-cookie", "x-server"),
+        log_body=True,
+        log_response_body=True,
+        max_body_bytes=4096,
+        max_response_body_bytes=120,
+        redact_sensitive=True,
+    )
+
+    @app.post("/auth/token")
+    async def issue_token(payload: dict):
+        return JSONResponse(
+            {"ok": True, "access_token": "jwt-resp-secret", "user": payload["user"]},
+            headers={"Set-Cookie": "sid=cookie-secret", "X-Server": "api-1"},
+        )
+
+    @app.get("/big-resp")
+    async def big_resp():
+        return JSONResponse({"secret": "never-leak", "pad": "x" * 200})
+
+    @app.get("/binary")
+    async def binary_resp():
+        return Response(content=b"\x89PNG\r\n\x1a\n", media_type="image/png")
+
+    with TestClient(app) as tc:
+        r1 = tc.post(
+            "/auth/token?api_key=sk_in_query&scope=read",
+            headers={"Authorization": "Bearer in-header-secret"},
+            json={"user": "alice", "password": "in-body-secret"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["access_token"] == "jwt-resp-secret"
+
+        r2 = tc.get("/big-resp")
+        assert r2.status_code == 200
+
+        r3 = tc.get("/binary")
+        assert r3.status_code == 200
+
+    assert fast_logd.flush(3000)
+
+    text = text_log.read_text(encoding="utf-8")
+    for secret in ("sk_in_query", "in-header-secret", "in-body-secret", "jwt-resp-secret", "cookie-secret", "never-leak"):
+        assert secret not in text
+    assert "api_key=******&scope=read" in text
+
+    rows = _read_access_rows(json_log)
+    assert len(rows) == 3
+
+    row1 = rows[0]
+    assert row1["direction"] == "inbound"
+    assert row1["query"] == "api_key=******&scope=read"
+    assert row1["headers"]["authorization"] == "******"
+    assert row1["body"]["password"] == "******"
+    assert row1["response_headers"]["set-cookie"] == "******"
+    assert row1["response_headers"]["x-server"] == "api-1"
+    assert row1["response_body"]["access_token"] == "******"
+    assert row1["response_body"]["user"] == "alice"
+
+    row2 = rows[1]
+    assert "response_body" not in row2
+    assert "exceeds max_response_body_bytes" in row2["response_body_omitted"]
+
+    row3 = rows[2]
+    assert "response_body" not in row3
+    assert "response_body_omitted" not in row3

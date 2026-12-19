@@ -2,25 +2,22 @@
 
 [English](README.md) | **简体中文**
 
-基于 **[fast-logd](https://github.com/Ngone6325/fast-logd)** Rust 脱 GIL 后台线程的高性能 **纯 ASGI 3.0** 访问与审计日志中间件，开箱适配 **FastAPI、Starlette、Litestar** 及任意 ASGI 3.0 应用。
+基于 **[fast-logd](https://github.com/Ngone6325/fast-logd)** Rust 脱 GIL 后台线程的高性能 **全链路 HTTP 审计日志库**：
+- **入站（Inbound）**：纯 ASGI 3.0 访问与双向审计中间件（适配 **FastAPI、Starlette、Litestar** 及任意 ASGI 3.0 应用）
+- **出站（Outbound）**：零侵入与显式双模式 HTTP 客户端审计（原生适配 **`httpx` 同步/异步、`requests`、`aiohttp`**）
+- **全链路自动透传**：入站自动提取/生成 `X-Request-ID` → 绑定业务 `logging` → 出站自动注入下游请求头 `X-Request-ID`，串联完整调用链。
 
 ---
 
-## 为什么做 `fast-logd-asgi`？
+## 核心特性
 
-在 FastAPI 生产环境中关闭较慢的 Uvicorn access log 后，自行编写审计中间件常踩两个性能与稳定性大坑：
-
-1. **继承 `BaseHTTPMiddleware` 会双次缓冲 Body**，大幅拉高延迟且破坏 `StreamingResponse` / SSE 流式响应。
-2. **在 Python asyncio 事件循环里解析并递归脱敏 JSON Body**（`password`、`token`、`secret`、`authorization`、`cookie`），高并发下会阻塞事件循环、拖垮 P99。
-
-`fast-logd-asgi` 将热路径做到极致轻量：
-
-- **纯 ASGI 3.0 透传 `receive_tap`**：零双次读 Body，原生兼容 `StreamingResponse`、SSE 与 WebSocket。
-- **100% 脱 GIL 脱敏与格式化**：原始 ASGI 请求头 `(bytes, bytes)` 与 Body `bytes` 直接移交给 `fast_logd.LogClient.emit_event()`，JSON 解析、大小写不敏感敏感词递归脱敏、安全 UTF-8 截断与文本/JSONL 格式化全部在 Rust 后台线程完成。
-- **超大报文零泄露保护**：当开启 `redact_sensitive=True` 且 Body 超过 `max_body_bytes` 时立即停止缓冲并安全省略，绝不把截断后的残缺 JSON 原始写入日志导致敏感字段泄露。
-- **全自动链路追踪**：自动提取请求头中的 `X-Request-ID` / `X-Trace-ID`（无则通过 Rust `next_trace_id()` 生成 32 位十六进制 ID），绑定 `fast_logd.TRACE_ID` 透传给下游业务 `logging`，并自动注入响应头 `x-request-id`。
-- **生产级特性齐备**：路由模板识别（`/orders/{order_id}`，方便 ELK/Loki 聚合）、慢请求自动升 `WARNING`（`slow_request_ms`）、探针路径过滤（`/health`、`/metrics`）、状态码自动分级（`2xx/3xx -> INFO`、`4xx -> WARNING`、`5xx -> ERROR` 自动附带折叠堆栈）与代理头 `X-Forwarded-For` 解析。
-- **纯 Python、零框架强依赖**：打包为 `py3-none-any.whl`，不强依赖 FastAPI/Starlette；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
+- **100% 脱 GIL 双向脱敏**：请求头、响应头、URL Query 参数（如 `?api_key=...&token=...`）以及嵌套 JSON / 表单请求体与响应体，全部在 `fast-logd` Rust 后台线程完成递归脱敏、安全 UTF-8 截断与文本/JSONL 格式化，不阻塞 Python 事件循环。
+- **超大报文零泄露保护**：开启 `redact_sensitive=True` 且报文超过 `max_body_bytes` / `max_response_body_bytes` 时立即停止缓冲并标记省略，绝不把截断后的残缺 JSON 原始写入日志导致敏感字段泄露。
+- **零双次读 Body 与流式安全**：
+  - 入站采用纯 ASGI 3.0 透传 `receive_tap` / `send_wrapper`（绝不继承 `BaseHTTPMiddleware`），完整兼容 `StreamingResponse`、SSE 与 WebSocket。
+  - 出站自动识别流式上传与 `stream=True` / `client.stream()` 流式下载，绝不把大文件提前读入内存。
+- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.4.0`，按需适配已安装的 FastAPI / Starlette / httpx / requests / aiohttp；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
+- **生产级细节齐备**：路由模板识别（`/orders/{order_id}`）、慢请求自动升 `WARNING`（`slow_request_ms`）、`4xx -> WARNING` / `5xx 与网络异常 -> ERROR`（自动附带折叠堆栈）、`httpx` 原生明文 INFO 日志自动抑制（避免重复与 URL 敏感词泄露）、`exclude_paths` / `exclude_hosts` / `exclude_url_prefixes` 过滤、防重复审计保护。
 
 ---
 
@@ -32,28 +29,32 @@ pip install fast-logd-asgi
 uv pip install fast-logd-asgi
 ```
 
-依赖 `fast-logd >= 0.3.0`（可从 [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases) 下载对应平台 wheel）。
+依赖 `fast-logd >= 0.4.0`（可从 [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases) 下载对应平台 wheel）。
 
 ---
 
 ## 快速开始
 
-### 1. 启动 `fast-logd` 守护进程
+### 1. 启动 `fast-logd` 守护进程（若仅打 `stdout` 可跳过）
 
 ```bash
 fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
 ```
 
-### 2. FastAPI 一行接入
+### 2. 入站 FastAPI + 出站全 HTTP 客户端一键全链路审计
 
 ```python
 import logging
+import httpx
+import requests
+import aiohttp
 from fastapi import FastAPI
-from fast_logd_asgi import instrument_fastapi
+from fast_logd_asgi import instrument_fastapi, instrument_http_clients
 
-logger = logging.getLogger("api.orders")
+logger = logging.getLogger("api.checkout")
 app = FastAPI()
 
+# 1) 入站 FastAPI 审计（支持请求+响应双向脱敏，自动在关闭时刷盘）
 instrument_fastapi(
     app,
     file="logs/api.log",
@@ -62,18 +63,37 @@ instrument_fastapi(
     retention="7 days",
     compression="gz",
     log_headers=("user-agent", "content-type", "authorization"),
+    log_response_headers=("content-type", "set-cookie"),
     log_body=True,
+    log_response_body=True,
     max_body_bytes=4096,
     redact_sensitive=True,
     slow_request_ms=500.0,
 )
 
+# 2) 出站一键启用当前环境已安装的 httpx / requests / aiohttp 审计并自动透传 X-Request-ID
+instrument_http_clients(
+    log_request_headers=("authorization", "content-type", "x-request-id"),
+    log_response_headers=("content-type", "set-cookie"),
+    log_request_body=True,
+    log_response_body=True,
+    redact_sensitive=True,
+    slow_request_ms=500.0,
+    exclude_hosts=("127.0.0.1:8848",),  # 例如忽略注册中心心跳
+)
 
-@app.get("/orders/{order_id}")
-async def get_order(order_id: int):
-    # 业务日志自动携带同一条 trace_id！
-    logger.info("fetching order_id=%d", order_id)
-    return {"order_id": order_id}
+
+@app.post("/checkout")
+async def checkout(payload: dict):
+    # 入站、业务 logging、出站调用全部自动携带同一条 trace_id！
+    logger.info("starting checkout")
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(
+            "https://pay.internal/v1/charge?api_key=sk_live_123",
+            headers={"Authorization": "Bearer secret-tok"},
+            json={"order_id": 1001, "password": "pwd"},
+        )
+    return {"payment": resp.json()}
 ```
 
 多 Worker 启动（建议关闭 Uvicorn 自带同步 access log）：
@@ -82,13 +102,84 @@ async def get_order(order_id: int):
 uvicorn app:app --workers 4 --no-access-log
 ```
 
-### 3. 纯 Starlette 接入（`instrument_starlette` 或 `Middleware`）
+---
+
+## 出站 HTTP 客户端精细接入（全局零侵入 vs 显式实例）
+
+除了 `instrument_http_clients()` 一键全量启用外，每个库均支持**单独全局启用**与**显式按实例挂载**（且内置防重复审计保护）：
+
+### `httpx`（同步 `Client` + 异步 `AsyncClient`）
+
+```python
+import httpx
+from fast_logd_asgi import (
+    AuditTransport,
+    AsyncAuditTransport,
+    instrument_httpx,
+    uninstrument_httpx,
+)
+
+# 方式 A：全局零侵入（默认自动抑制 httpx 原生 INFO 日志防止明文 URL 泄露）
+instrument_httpx(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# 方式 B：显式挂载到指定客户端，不影响其他实例
+sync_client = httpx.Client(transport=AuditTransport(log_request_body=True, log_response_body=True))
+async_client = httpx.AsyncClient(
+    transport=AsyncAuditTransport(log_request_body=True, log_response_body=True)
+)
+```
+
+### `requests`（`requests.get/post` 及 `Session`）
+
+```python
+import requests
+from fast_logd_asgi import (
+    AuditSession,
+    AuditHTTPAdapter,
+    instrument_requests,
+    uninstrument_requests,
+)
+
+# 方式 A：全局零侵入（覆盖 requests.get/post 与所有 Session / 第三方 SDK）
+instrument_requests(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# 方式 B：显式使用 AuditSession 或挂载 AuditHTTPAdapter
+with AuditSession(log_request_body=True, log_response_body=True) as sess:
+    sess.post("https://api.example.com/orders", json={"secret": "xxx"})
+
+sess2 = requests.Session()
+sess2.mount("https://", AuditHTTPAdapter(log_response_body=True))
+```
+
+### `aiohttp`（异步 `ClientSession`）
+
+```python
+import aiohttp
+from fast_logd_asgi import (
+    create_aiohttp_trace_config,
+    instrument_aiohttp,
+    uninstrument_aiohttp,
+)
+
+# 方式 A：全局零侵入（自动注入到每个新建的 ClientSession）
+instrument_aiohttp(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# 方式 B：显式传入 TraceConfig
+tc = create_aiohttp_trace_config(log_request_body=True, log_response_body=True)
+async with aiohttp.ClientSession(trace_configs=[tc]) as session:
+    async with session.post("https://api.example.com/pay", json={"token": "abc"}) as resp:
+        data = await resp.json()
+```
+
+---
+
+## Starlette / 纯 ASGI 接入
 
 ```python
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from fast_logd_asgi import instrument_starlette
+from fast_logd_asgi import AccessLogMiddleware, instrument_starlette
 
 async def get_user(request):
     return JSONResponse({"id": request.path_params["user_id"]})
@@ -100,31 +191,8 @@ instrument_starlette(
     rotation="100 MB, 00:00",
     compression="gz",
     log_body=True,
+    log_response_body=True,
     redact_sensitive=True,
-)
-```
-
-### 4. 显式挂载纯 ASGI 中间件（Litestar / Starlette / 自定义 Lifespan）
-
-```python
-import fast_logd
-from fast_logd_asgi import AccessLogMiddleware, DEFAULT_REDACT_KEYS
-
-fast_logd.configure(file="logs/api.log", rotation="100 MB, 00:00", compression="gz")
-fast_logd.add_file("logs/api.jsonl", level="INFO", serialize=True)
-
-app.add_middleware(
-    AccessLogMiddleware,
-    logger_name="asgi.access",
-    log_headers=True,
-    log_body=True,
-    max_body_bytes=4096,
-    redact_sensitive=True,
-    redact_keys=(*DEFAULT_REDACT_KEYS, "id_card", "phone"),
-    slow_request_ms=300.0,
-    exclude_paths=("/health", "/metrics"),
-    exclude_prefixes=("/static/",),
-    trust_proxy_headers=True,
 )
 ```
 
@@ -132,38 +200,51 @@ app.add_middleware(
 
 ## 日志输出效果
 
-**可读文本日志（`logs/api.log`）**：
+**可读文本日志（入站 + 业务 + 出站共享同一 `trace_id`，敏感头/Query/请求体/响应体全自动脱敏）**：
 ```text
-2026-12-19 14:35:01.102 | INFO     | trace=req-101 | pid=8412 | api.orders:28 - fetching order_id=42
-2026-12-19 14:35:01.104 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /login 200 1.42ms client=127.0.0.1 headers={"authorization":"******","user-agent":"httpx"} body={"password":"******","username":"alice"}
+2026-12-19 15:20:01.102 | INFO     | trace=req-101 | pid=8412 | api.checkout:34 - starting checkout
+2026-12-19 15:20:01.115 | INFO     | trace=req-101 | pid=8412 | http.client - httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms request_headers={"authorization":"******","x-request-id":"req-101"} request_body={"order_id":1001,"password":"******"} response_body={"access_token":"******","ok":true}
+2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /checkout 200 14.12ms client=127.0.0.1 body={"item":"book","password":"******"} response_body={"payment":{"ok":true}}
 ```
 
-**结构化 JSONL 日志（`logs/api.jsonl`，适合 ELK / Loki / Vector）**：
+**结构化 JSONL 日志（`serialize=True`，所有 Header 键名统一小写，适合 ELK / Loki / Vector）**：
 ```json
-{"ts":"2026-12-19T14:35:01.104+08:00","level":"INFO","pid":8412,"trace_id":"req-101","logger":"asgi.access","msg":"POST /login 200 1.42ms client=127.0.0.1","method":"POST","path":"/login","route":"/login","status":200,"duration_ms":1.42,"client_ip":"127.0.0.1","client_port":54321,"headers":{"authorization":"******","user-agent":"httpx"},"body":{"password":"******","username":"alice"}}
+{"ts":"2026-12-19T15:20:01.115+08:00","level":"INFO","pid":8412,"trace_id":"req-101","logger":"http.client","msg":"httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms","direction":"outbound","library":"httpx","method":"POST","url":"https://pay.internal/v1/charge?api_key=******","host":"pay.internal","path":"/v1/charge","status":200,"duration_ms":12.4,"request_headers":{"authorization":"******","x-request-id":"req-101"},"request_body":{"order_id":1001,"password":"******"},"response_body":{"access_token":"******","ok":true}}
 ```
 
 ---
 
-## 参数说明（`AccessLogMiddleware`）
+## 核心参数说明
+
+### 入站中间件（`AccessLogMiddleware` / `instrument_fastapi` / `instrument_starlette`）
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `logger_name` | `"asgi.access"` | 访问日志 logger 名称，可用于 `fast-logd` Sink 过滤分流 |
-| `trace_id_headers` | `("x-request-id", "x-trace-id")` | 从请求头提取链路 ID 的字段列表（大小写不敏感） |
-| `response_trace_header` | `"x-request-id"` | 自动回写响应头的字段名（传 `None` 关闭） |
-| `log_headers` | `False` | `False` 不记录、`True` 记录全部请求头、或传白名单如 `("user-agent", "authorization")` |
-| `log_body` | `False` | 是否通过零双次读 `receive_tap` 采集非 GET 请求体 |
-| `max_body_bytes` | `4096` | 单次请求 Body 采集字节上限 |
-| `redact_sensitive` | `True` | 是否在 Rust 后台脱 GIL 递归脱敏敏感头与 JSON/表单字段 |
-| `redact_keys` | `DEFAULT_REDACT_KEYS` | 敏感词键名子串集合（大小写不敏感） |
-| `redact_mask` | `"******"` | 脱敏替换字符 |
-| `slow_request_ms` | `None` | 慢请求阈值（毫秒），超过自动升级 `WARNING` 并标记 `slow=true` |
-| `warn_on_4xx` | `True` | `4xx` 响应记录为 `WARNING`（设 `False` 则为 `INFO`） |
-| `exclude_paths` | `()` | 精确忽略的路径集合（如 `"/health"`） |
-| `exclude_prefixes` | `()` | 前缀忽略的路径集合（如 `"/static/"`） |
-| `trust_proxy_headers` | `False` | 是否信任 `X-Forwarded-For` / `X-Real-IP` 提取真实客户端 IP |
-| `clean_traceback` | `True` | 未捕获 500 异常时是否折叠 ASGI 框架内部栈帧 |
+| `logger_name` | `"asgi.access"` | 入站访问日志 logger 名称 |
+| `trace_id_headers` | `("x-request-id", "x-trace-id")` | 提取入站链路 ID 的请求头列表 |
+| `response_trace_header` | `"x-request-id"` | 回写响应头的链路 ID 字段名（`None` 关闭） |
+| `log_headers` / `log_response_headers` | `False` | `False`、`True`（全部）或白名单如 `("authorization", "content-type")` |
+| `log_body` / `log_response_body` | `False` | 是否通过透传 tap 采集请求体 / 响应体（仅匹配 `log_body_content_types`） |
+| `max_body_bytes` / `max_response_body_bytes` | `4096` | 请求体 / 响应体字节上限（开启脱敏时超限自动安全省略） |
+| `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | Rust 后台脱 GIL 递归脱敏（含 Query、Headers、JSON/表单） |
+| `slow_request_ms` / `warn_on_4xx` | `None` / `True` | 慢请求升 `WARNING`（标记 `slow=true`）；`4xx` 记 `WARNING` |
+| `exclude_paths` / `exclude_prefixes` | `()` | 精确或前缀忽略探针/静态路径 |
+| `trust_proxy_headers` / `clean_traceback` | `False` / `True` | 信任 `X-Forwarded-For`/`X-Real-IP`；500 折叠框架堆栈 |
+
+### 出站审计（`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_requests` / `instrument_aiohttp`）
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `logger_name` | `"http.client"` | 出站审计日志 logger 名称（可用于 `fast-logd` 分流到独立文件） |
+| `propagate_trace_header` | `"x-request-id"` | 自动将当前上下文 `trace_id` 注入出站请求头（`None` 关闭） |
+| `generate_trace_id_if_missing` | `False` | 独立脚本/定时任务无入站上下文时是否自动生成 `trace_id` |
+| `log_request_headers` / `log_response_headers` | `False` | `False`、`True` 或白名单（输出 JSON 键名统一规范为小写） |
+| `log_request_body` / `log_response_body` | `False` | 是否脱 GIL 采集并脱敏请求体 / 响应体（自动跳过流式上传/大文件） |
+| `max_body_bytes` / `max_response_body_bytes` | `4096` | 请求体 / 响应体采集字节上限 |
+| `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | URL 凭证与 Query 参数、Headers、请求/响应体统一脱 GIL 脱敏 |
+| `slow_request_ms` / `warn_on_4xx` | `None` / `True` | 下游慢接口告警与 `4xx` 级别控制 |
+| `exclude_hosts` / `exclude_url_prefixes` | `()` | 忽略指定主机（如注册中心、健康探针）或 URL 前缀 |
+| `suppress_httpx_logger`（仅 `instrument_httpx`） | `True` | 自动将 `httpx` 原生 logger 提升至 `WARNING`，避免重复记录与明文 URL 泄露 |
 
 ---
 

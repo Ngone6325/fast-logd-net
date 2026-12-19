@@ -3,9 +3,10 @@
 Design highlights:
 - Pure ASGI 3.0 (never subclasses Starlette's `BaseHTTPMiddleware`): zero double body reads and
   full compatibility with `StreamingResponse`, Server-Sent Events (SSE), and WebSockets.
-- Off-GIL redaction & formatting: raw ASGI headers and captured body bytes are handed straight to
-  `fast_logd.LogClient.emit_event()`, which parses JSON, masks sensitive keys, truncates safely,
-  and formats both text & JSONL completely off the Python event loop.
+- Off-GIL bidirectional redaction & formatting: raw ASGI request/response headers, query strings,
+  and captured request/response body bytes are handed straight to `fast_logd.LogClient.emit_event()`,
+  which parses JSON, masks sensitive keys, truncates safely, and formats both text & JSONL
+  completely off the Python event loop.
 - Zero runtime dependency on FastAPI or Starlette: works with FastAPI, Starlette, Litestar,
   Quart, or any ASGI 3.0 application running on Uvicorn, Granian, or Hypercorn.
 """
@@ -19,39 +20,23 @@ from typing import Any, Awaitable, Callable, Iterable, MutableMapping, Optional,
 
 import fast_logd
 
+from ._common import (
+    BODYLESS_METHODS,
+    DEFAULT_BODY_CONTENT_TYPES,
+    DEFAULT_REDACT_KEYS,
+    DEFAULT_TRACE_ID_HEADERS,
+    BoundedBodyBuffer,
+    content_type_matches,
+    normalize_header_selector,
+    redact_query_fast,
+    select_raw_headers,
+)
+
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
-
-DEFAULT_REDACT_KEYS: tuple[str, ...] = (
-    "password",
-    "passwd",
-    "pwd",
-    "secret",
-    "authorization",
-    "cookie",
-    "api_key",
-    "api-key",
-    "access_token",
-    "refresh_token",
-    "private_key",
-    "credential",
-)
-
-DEFAULT_BODY_CONTENT_TYPES: tuple[str, ...] = (
-    "application/json",
-    "application/x-www-form-urlencoded",
-    "text/plain",
-)
-
-DEFAULT_TRACE_ID_HEADERS: tuple[str, ...] = (
-    "x-request-id",
-    "x-trace-id",
-)
-
-_BODYLESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 class AccessLogMiddleware:
@@ -67,9 +52,12 @@ class AccessLogMiddleware:
         trace_id_headers: Sequence[str] = DEFAULT_TRACE_ID_HEADERS,
         response_trace_header: Optional[str] = "x-request-id",
         log_headers: Union[bool, Iterable[str]] = False,
+        log_response_headers: Union[bool, Iterable[str]] = False,
         log_body: bool = False,
+        log_response_body: bool = False,
         log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
         max_body_bytes: int = 4096,
+        max_response_body_bytes: Optional[int] = None,
         redact_sensitive: bool = True,
         redact_keys: Sequence[str] = DEFAULT_REDACT_KEYS,
         redact_mask: str = "******",
@@ -95,20 +83,22 @@ class AccessLogMiddleware:
             else None
         )
 
-        if isinstance(log_headers, bool):
-            self._log_all_headers = log_headers
-            self._header_whitelist: Optional[frozenset[bytes]] = None
-        else:
-            self._log_all_headers = False
-            self._header_whitelist = frozenset(
-                h.strip().lower().encode("latin-1") for h in log_headers if h.strip()
-            )
+        self._log_all_headers, self._header_whitelist = normalize_header_selector(log_headers)
+        self._log_all_resp_headers, self._resp_header_whitelist = normalize_header_selector(
+            log_response_headers
+        )
 
         self.log_body = log_body
+        self.log_response_body = log_response_body
         self._body_content_types_bytes: tuple[bytes, ...] = tuple(
             ct.strip().lower().encode("latin-1") for ct in log_body_content_types if ct.strip()
         )
         self.max_body_bytes = max(0, int(max_body_bytes))
+        self.max_response_body_bytes = (
+            max(0, int(max_response_body_bytes))
+            if max_response_body_bytes is not None
+            else self.max_body_bytes
+        )
         self.redact_sensitive = redact_sensitive
         self._redact_keys_list: Optional[list[str]] = (
             [k.lower() for k in redact_keys if k] if redact_sensitive else None
@@ -171,42 +161,23 @@ class AccessLogMiddleware:
                 if ip_str:
                     client_ip = ip_str
 
-        # Pass-through body tap (zero double reads; stops buffering once max_body_bytes exceeded).
-        body_chunks: Optional[list[bytes]] = None
-        body_bytes_seen = 0
-        body_exceeded = False
+        # Pass-through request body tap (zero double reads; bounded by max_body_bytes).
+        req_body_buf: Optional[BoundedBodyBuffer] = None
         active_receive: Receive = receive
 
         if (
             self.log_body
-            and method not in _BODYLESS_METHODS
+            and method not in BODYLESS_METHODS
             and self._should_tap_content_type(content_type_raw)
         ):
-            body_chunks = []
-            cap = self.max_body_bytes
+            req_body_buf = BoundedBodyBuffer(self.max_body_bytes, self.redact_sensitive)
 
             async def receive_tap() -> Message:
-                nonlocal body_bytes_seen, body_exceeded
                 message = await receive()
                 if message.get("type") == "http.request":
                     chunk: bytes = message.get("body", b"")
-                    if chunk:
-                        body_bytes_seen += len(chunk)
-                        if not body_exceeded:
-                            if cap > 0 and body_bytes_seen > cap:
-                                body_exceeded = True
-                                if not self.redact_sensitive and body_chunks is not None:
-                                    # Keep up to `cap + 1` bytes so Rust's `truncate_utf8` detects
-                                    # truncation cleanly and appends `...(truncated)` on a char boundary.
-                                    remaining = (cap + 1) - sum(len(c) for c in body_chunks)
-                                    if remaining > 0:
-                                        body_chunks.append(chunk[:remaining])
-                                elif body_chunks is not None:
-                                    # Drop partial buffer when redaction is enabled so a
-                                    # mid-object cut never leaks an unparsed secret.
-                                    body_chunks.clear()
-                            elif body_chunks is not None:
-                                body_chunks.append(chunk)
+                    if chunk and req_body_buf is not None:
+                        req_body_buf.append(chunk)
                 return message
 
             active_receive = receive_tap
@@ -214,16 +185,36 @@ class AccessLogMiddleware:
         status_code = 500
         resp_hdr_name = self._response_trace_header_bytes
         trace_id_bytes = trace_id.encode("latin-1") if resp_hdr_name is not None else b""
+        wants_resp_headers = self._log_all_resp_headers or bool(self._resp_header_whitelist)
+        resp_raw_headers: Optional[list[tuple[bytes, bytes]]] = None
+        resp_body_buf: Optional[BoundedBodyBuffer] = None
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status_code
-            if message.get("type") == "http.response.start":
+            nonlocal status_code, resp_raw_headers, resp_body_buf
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
                 status_code = int(message.get("status", 200))
+                headers = list(message.get("headers") or ())
                 if resp_hdr_name is not None:
-                    headers = list(message.get("headers") or ())
                     if not any(hk.lower() == resp_hdr_name for hk, _ in headers):
                         headers.append((resp_hdr_name, trace_id_bytes))
                         message["headers"] = headers
+                if wants_resp_headers:
+                    resp_raw_headers = headers
+                if self.log_response_body:
+                    resp_ct = b""
+                    for hk, hv in headers:
+                        if hk.lower() == b"content-type":
+                            resp_ct = hv
+                            break
+                    if self._should_tap_content_type(resp_ct):
+                        resp_body_buf = BoundedBodyBuffer(
+                            self.max_response_body_bytes, self.redact_sensitive
+                        )
+            elif msg_type == "http.response.body" and resp_body_buf is not None:
+                chunk: bytes = message.get("body", b"")
+                if chunk:
+                    resp_body_buf.append(chunk)
             await send(message)
 
         start = time.perf_counter()
@@ -247,27 +238,29 @@ class AccessLogMiddleware:
                 duration_ms=duration_ms,
                 trace_id=trace_id,
                 raw_headers=raw_headers,
-                body_chunks=body_chunks,
-                body_exceeded=body_exceeded,
+                resp_raw_headers=resp_raw_headers,
+                req_body_buf=req_body_buf,
+                resp_body_buf=resp_body_buf,
                 exc_text=exc_text,
             )
             self.trace_id_var.reset(token)
 
     def _should_tap_content_type(self, content_type_raw: bytes) -> bool:
-        if not self._body_content_types_bytes:
-            return True
-        lower = content_type_raw.lower()
-        return any(ct in lower for ct in self._body_content_types_bytes)
+        return content_type_matches(content_type_raw, self._body_content_types_bytes)
 
     def _select_headers(
         self, raw_headers: list[tuple[bytes, bytes]]
     ) -> Optional[list[tuple[bytes, bytes]]]:
-        if self._log_all_headers:
-            return raw_headers if raw_headers else None
-        if self._header_whitelist:
-            selected = [(k, v) for k, v in raw_headers if k.lower() in self._header_whitelist]
-            return selected if selected else None
-        return None
+        return select_raw_headers(raw_headers, self._log_all_headers, self._header_whitelist)
+
+    def _select_response_headers(
+        self, raw_headers: Optional[list[tuple[bytes, bytes]]]
+    ) -> Optional[list[tuple[bytes, bytes]]]:
+        if not raw_headers:
+            return None
+        return select_raw_headers(
+            raw_headers, self._log_all_resp_headers, self._resp_header_whitelist
+        )
 
     def _emit_access_event(
         self,
@@ -282,8 +275,9 @@ class AccessLogMiddleware:
         duration_ms: float,
         trace_id: str,
         raw_headers: list[tuple[bytes, bytes]],
-        body_chunks: Optional[list[bytes]],
-        body_exceeded: bool,
+        resp_raw_headers: Optional[list[tuple[bytes, bytes]]],
+        req_body_buf: Optional[BoundedBodyBuffer],
+        resp_body_buf: Optional[BoundedBodyBuffer],
         exc_text: Optional[str],
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
@@ -297,12 +291,18 @@ class AccessLogMiddleware:
         route_obj = scope.get("route")
         route_path = getattr(route_obj, "path", None)
 
-        query_str = query_bytes.decode("latin-1") if query_bytes else ""
+        raw_query_str = query_bytes.decode("latin-1") if query_bytes else ""
+        query_str = (
+            redact_query_fast(raw_query_str, self._redact_keys_list, self.redact_mask)
+            if raw_query_str
+            else ""
+        )
         full_target = f"{path}?{query_str}" if query_str else path
         slow_suffix = " [SLOW]" if is_slow else ""
         summary = f"{method} {full_target} {status_code} {duration_ms:.2f}ms client={client_ip}{slow_suffix}"
 
         fields: dict[str, Any] = {
+            "direction": "inbound",
             "method": method,
             "path": path,
             "status": status_code,
@@ -318,11 +318,35 @@ class AccessLogMiddleware:
             fields["slow"] = True
 
         raw_payload: Optional[bytes] = None
-        if body_exceeded and self.redact_sensitive:
-            fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
-            summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
-        elif body_chunks:
-            raw_payload = b"".join(body_chunks) if len(body_chunks) > 1 else body_chunks[0]
+        if req_body_buf is not None:
+            req_bytes, req_omitted = req_body_buf.finish()
+            if req_omitted:
+                fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+                summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
+            else:
+                raw_payload = req_bytes
+
+        extra_pairs: Optional[dict[str, Any]] = None
+        selected_resp_headers = self._select_response_headers(resp_raw_headers)
+        if selected_resp_headers:
+            extra_pairs = {"response_headers": selected_resp_headers}
+
+        extra_payloads: Optional[dict[str, bytes]] = None
+        max_bytes_map: Optional[dict[str, int]] = None
+        if resp_body_buf is not None:
+            resp_bytes, resp_omitted = resp_body_buf.finish()
+            if resp_omitted:
+                fields["response_body_omitted"] = (
+                    f"exceeds max_response_body_bytes ({self.max_response_body_bytes})"
+                )
+                summary = f"{summary} response_body=<omitted: exceeds {self.max_response_body_bytes}B>"
+            elif resp_bytes:
+                extra_payloads = {"response_body": resp_bytes}
+                if self.max_response_body_bytes != self.max_body_bytes:
+                    max_bytes_map = {
+                        "body": self.max_body_bytes,
+                        "response_body": self.max_response_body_bytes,
+                    }
 
         client = self._explicit_client or fast_logd.get_client()
         if client is not None:
@@ -339,6 +363,9 @@ class AccessLogMiddleware:
                 raw_payload=raw_payload,
                 raw_payload_key="body",
                 max_payload_bytes=self.max_body_bytes,
+                extra_pairs=extra_pairs,
+                extra_payloads=extra_payloads,
+                max_payload_bytes_map=max_bytes_map,
                 redact_keys=self._redact_keys_list,
                 redact_mask=self.redact_mask,
                 exc_text=exc_text,
