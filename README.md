@@ -36,9 +36,19 @@ Requires `fast-logd >= 0.4.0` (prebuilt wheels available on [fast-logd Releases]
 
 ## Quickstart
 
-### 1. Start the `fast-logd` daemon (optional if only logging to `stdout`)
+### 1. Start the `fast-logd` daemon (optional with `auto_spawn=True`, `fast-logd run`, or `stdout`-only)
 
 > If you only log to `stdout`/`stderr` (`file=None, error_file=None`), **skip starting `fast-logd`** — no TCP or Unix socket connection is made. See [`examples/console_demo.py`](examples/console_demo.py).
+
+**Single-terminal mode (`fast-logd >= 0.7.0`, recommended for dev & single-container Docker):**
+
+- **Option 1 — `auto_spawn=True` in Python**: pass `auto_spawn=True` to `instrument_fastapi()` / `instrument_starlette()` / `instrument_app()`, then run `uvicorn` directly — multi-worker processes share one daemon via a file lock and auto-exit when the supervisor exits.
+- **Option 2 — `fast-logd run` CLI wrapper (zero code changes, no `entrypoint.sh` needed in Docker)**:
+  ```bash
+  fast-logd run --allowed-dir logs -- uvicorn app:app --workers 4 --no-access-log
+  ```
+
+**Standalone daemon modes (for multi-container Compose / K8s sidecar / shared host):**
 
 **Option A — Unix Domain Socket (Linux / macOS / Docker `--network=host`, requires `fast-logd >= 0.5.0`):**
 
@@ -131,14 +141,11 @@ uvicorn app:app --workers 4 --no-access-log
   ```bash
   uvicorn examples.console_demo:app --port 8080 --reload --no-access-log
   ```
-- **[`examples/file_demo.py`](examples/file_demo.py)** — rotated/compressed log files + JSONL + outbound `httpx` tracing:
+- **[`examples/file_demo.py`](examples/file_demo.py)** — rotated/compressed log files + JSONL + outbound `httpx` tracing (uses `auto_spawn=True`, single terminal on `fast-logd >= 0.7.0`):
   ```powershell
-  # Terminal 1 (PowerShell, dynamic port via fast-logd >= 0.5.0)
-  fast-logd --bind 127.0.0.1:0 --addr-file logs/fast-logd.addr --output logs/default.log --allowed-dir logs
-
-  # Terminal 2 (PowerShell)
-  $env:FAST_LOGD_ADDR = "file:logs/fast-logd.addr"
   uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
+  # Or wrap with CLI supervisor (no auto_spawn needed):
+  # fast-logd run --allowed-dir logs -- uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
   ```
 - **[`examples/fastapi_demo.py`](examples/fastapi_demo.py)** — minimal FastAPI inbound access/audit demo (includes `StreamingResponse` SSE).
 
@@ -267,6 +274,7 @@ instrument_starlette(
 
 | Parameter | Default | Description |
 |---|---|---|
+| `auto_spawn` / `daemon_allowed_dirs` / `daemon_parent_pid` | `False` / `None` / `None` | Auto-start an embedded shared daemon and forward allowlist/watchdog options (`fast-logd >= 0.7.0`) |
 | `logger_name` | `"asgi.access"` | Logger name for routing/filtering in `fast-logd` |
 | `trace_id_headers` | `("x-request-id", "x-trace-id")` | Incoming request headers checked for trace ID |
 | `response_trace_header` | `"x-request-id"` | Response header injected with active trace ID (`None` disables) |
@@ -298,7 +306,7 @@ instrument_starlette(
 ## Docker Deployment Tips
 
 - **Stdout JSONL mode (simplest, no daemon needed)**: set `console="stdout", file=None, error_file=None, serialize=True, colorize=False` and let Docker / Fluent Bit / Loki collect container stdout.
-- **File logging with rotation/compression**: run `fast-logd` in the same container (via entrypoint) or as a sidecar sharing the same log directory and absolute path (e.g. `/var/log/app`). Use `unix:///tmp/fast-logd.sock` on Linux/host-network, or `--bind 0.0.0.0:19527` across Compose containers.
+- **File logging with rotation/compression**: for single-container Docker, use `fast-logd run --allowed-dir /var/log/app -- uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log` (`fast-logd >= 0.7.0`, no `entrypoint.sh` needed). For a sidecar container, share the same log directory and absolute path (e.g. `/var/log/app`), using `unix:///tmp/fast-logd.sock` on Linux/host-network or `--bind 0.0.0.0:19527` across Compose containers.
 - **Graceful shutdown**: `fast-logd >= 0.4.0` handles both `SIGINT` and Unix `SIGTERM` cleanly.
 - **Timezone & base image**: use `python:3.x-slim` (glibc for `manylinux` wheels) and set `TZ=Asia/Shanghai` with `tzdata` installed so timestamps and `"00:00"` daily rotation align with local time.
 

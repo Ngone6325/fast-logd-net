@@ -39,7 +39,7 @@ app = FastAPI(title="fast-logd-asgi file-logging demo")
 #    Reads `FAST_LOGD_ADDR` automatically (supports `unix://`, `file:`, and TCP on fast-logd >= 0.5.0).
 instrument_fastapi(
     app,
-    # auto_spawn=True,                   # Auto-start embedded daemon on fast-logd >= 0.7.0
+    auto_spawn=True,                     # Auto-start embedded daemon on fast-logd >= 0.7.0
     # addr="file:logs/fast-logd.addr",   # Or "unix:///tmp/fast-logd.sock" (fast-logd >= 0.5.0)
     console=True,
     file="logs/api.log",
