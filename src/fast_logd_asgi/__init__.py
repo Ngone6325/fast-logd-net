@@ -17,7 +17,7 @@ from .clients import (
     instrument_http_clients,
     uninstrument_http_clients,
 )
-from .fastapi import (
+from .asgi import (
     DEFAULT_FASTAPI_EXCLUDE_PATHS,
     DEFAULT_STARLETTE_EXCLUDE_PATHS,
     instrument_app,

@@ -1,4 +1,4 @@
-"""One-line FastAPI & Starlette instrumentation helpers for `fast-logd` + `AccessLogMiddleware`."""
+"""One-line ASGI, Starlette, and FastAPI instrumentation helpers for `fast-logd` + `AccessLogMiddleware`."""
 
 from __future__ import annotations
 
