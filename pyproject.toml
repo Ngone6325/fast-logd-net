@@ -25,6 +25,8 @@ keywords = [
     "urllib3",
     "curl-cffi",
     "pycurl",
+    "grpc",
+    "grpcio",
     "http-client",
     "logging",
     "audit-log",
@@ -94,6 +96,9 @@ curl-cffi = [
 ]
 pycurl = [
     "pycurl>=7.45",
+]
+grpc = [
+    "grpcio>=1.54",
 ]
 all = [
     "fastapi>=0.110",

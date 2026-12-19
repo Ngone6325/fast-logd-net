@@ -14,6 +14,13 @@ from .curl_cffi import (
     instrument_curl_cffi,
     uninstrument_curl_cffi,
 )
+from .grpc import (
+    AsyncGRPCAuditClientInterceptor,
+    GRPCAuditClientInterceptor,
+    create_aio_grpc_client_interceptors,
+    instrument_grpc_client,
+    uninstrument_grpc_client,
+)
 from .http_client import (
     instrument_http_client,
     uninstrument_http_client,
@@ -104,6 +111,11 @@ __all__ = [
     "create_audit_curl",
     "instrument_pycurl",
     "uninstrument_pycurl",
+    "GRPCAuditClientInterceptor",
+    "AsyncGRPCAuditClientInterceptor",
+    "create_aio_grpc_client_interceptors",
+    "instrument_grpc_client",
+    "uninstrument_grpc_client",
     "instrument_http_clients",
     "uninstrument_http_clients",
 ]

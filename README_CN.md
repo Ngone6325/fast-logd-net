@@ -33,6 +33,7 @@
 | **内置封装（`aiohttp.web`）** | **`aiohttp.web`** | `instrument_aiohttp_web()` / `create_aiohttp_web_middleware()` | 支持规范路由模板；自动跳过 `StreamResponse` / `FileResponse` / `WebSocketResponse` 响应体 |
 | **内置封装（Tornado）** | **Tornado** | `instrument_tornado()` / `TornadoAuditMixin` | 自动静音默认 `log_function`；捕获 `write()`/`finish()` 分块与 `write_error` 堆栈 |
 | **内置封装（Sanic）** | **Sanic**（原生模式） | `instrument_sanic()` | 原生 request/response 中间件 + `after_server_stop` 刷盘；跳过 `ResponseStream` |
+| **内置封装（gRPC）** | **gRPC**（`grpc` & `grpc.aio`） | `instrument_grpc_server()` / `GRPCAccessLogInterceptor` / `AsyncGRPCAccessLogInterceptor` | 全 4 种 RPC 类型；metadata 脱敏（`-bin` 安全占位）；可选 `protobuf` 载荷脱敏；链路透传 |
 
 > 说明：非 ASGI 适配器的默认 `logger_name`（`wsgi.access`、`aiohttp_web.access`、`tornado_web.access`、`sanic_web.access`）刻意与框架自带的 stdlib 访问日志（`werkzeug`、`aiohttp.access`、`tornado.access`、`sanic.access`）区分开，确保 `fast_logd.configure(filters=...)` 仅抑制原生重复日志而不会误滤结构化审计事件。
 
@@ -55,6 +56,7 @@
 | **`curl_cffi`** | 同步 & 异步 | `instrument_curl_cffi()` | `AuditCurlCffiSession` / `AsyncAuditCurlCffiSession` | 保护 `stream=True` 与 `content_callback`；内置 ContextVar 防重复审计 |
 | **`tornado.httpclient`** | 同步 & 异步 | `instrument_tornado_client()` | — | 覆盖 `HTTPClient` 与 `AsyncHTTPClient`；同步调用内部异步去重；支持 `HTTPClientError` 与 `raise_error=False` |
 | **`pycurl`** | 同步 | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | 代理 C 扩展类型 `pycurl.Curl`；兼容 `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`；`CurlMulti` 请使用 `.raw_curl` |
+| **`grpcio`（gRPC）** | 同步 & 异步（`grpc.aio`） | `instrument_grpc_client()` | `GRPCAuditClientInterceptor` / `create_aio_grpc_client_interceptors()` | 全 4 种 RPC 类型；`-bin` 元数据安全占位；`grpc.StatusCode` 日志分级；流式仅计数 |
 
 > 源码目录结构：`src/fast_logd_net/server/`（入站服务端适配器）与 `src/fast_logd_net/client/`（出站 HTTP 客户端），全部公开 API 均在顶层 `fast_logd_net` 统一导出。
 
@@ -327,6 +329,51 @@ instrument_aiohttp_web(aio_app, file="logs/aio.log", log_body=True, log_response
 instrument_tornado(tornado_app, file="logs/tornado.log", log_body=True, log_response_body=True)
 instrument_sanic(sanic_app, file="logs/sanic.log", log_body=True, log_response_body=True)
 ```
+
+---
+
+## gRPC 接入（同步 `grpc` 与异步 `grpc.aio`）
+
+```python
+import grpc
+import grpc.aio
+from fast_logd_net import (
+    GRPCAccessLogInterceptor,
+    AsyncGRPCAccessLogInterceptor,
+    GRPCAuditClientInterceptor,
+    create_aio_grpc_client_interceptors,
+    instrument_grpc_server,
+    instrument_grpc_client,
+)
+
+# 方式 A：全局零侵入（自动包装 grpc.server / grpc.aio.server 与 insecure/secure_channel）
+instrument_grpc_server(
+    file="logs/grpc.log",
+    log_metadata=True,
+    log_response_metadata=True,
+    log_payload=True,
+    log_response_payload=True,
+    redact_sensitive=True,
+)
+instrument_grpc_client(
+    log_metadata=True,
+    log_payload=True,
+    log_response_payload=True,
+    redact_sensitive=True,
+)
+
+# 方式 B：显式拦截器
+# 注意：`grpc.aio.Channel` 内部使用 `if/elif` 分类拦截器，请使用
+# `create_aio_grpc_client_interceptors()` 返回的 4 个单职责拦截器覆盖全部 4 种 RPC 类型。
+aio_channel = grpc.aio.insecure_channel(
+    "127.0.0.1:50051",
+    interceptors=create_aio_grpc_client_interceptors(log_metadata=True, log_payload=True),
+)
+```
+
+- 以 `-bin` 结尾的二进制 metadata 会自动记录为 `<binary NB>`，避免乱码污染日志。
+- 流式 RPC 以 O(1) 内存记录 `request_stream_count` / `response_stream_count`，不缓存无限消息流。
+- Protobuf 消息通过可选 `google.protobuf.json_format.MessageToJson` 转换（序列化前先用 `ByteSize()` 做超限检查），并在 Rust 后台线程脱 GIL 递归脱敏。
 
 ---
 

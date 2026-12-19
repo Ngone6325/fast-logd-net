@@ -34,6 +34,7 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 | **Built-in (`aiohttp.web`)** | **`aiohttp.web`** | `instrument_aiohttp_web()` / `create_aiohttp_web_middleware()` | Route canonical templates; skips `StreamResponse`/`FileResponse`/`WebSocketResponse` bodies |
 | **Built-in (Tornado)** | **Tornado** | `instrument_tornado()` / `TornadoAuditMixin` | Silences default `log_function`; captures `write()`/`finish()` chunks & `write_error` tracebacks |
 | **Built-in (Sanic)** | **Sanic** (native mode) | `instrument_sanic()` | Native request/response middleware + `after_server_stop` flush; skips `ResponseStream` |
+| **Built-in (gRPC)** | **gRPC** (`grpc` & `grpc.aio`) | `instrument_grpc_server()` / `GRPCAccessLogInterceptor` / `AsyncGRPCAccessLogInterceptor` | All 4 RPC types; metadata redaction (`-bin` safe); optional `protobuf` JSON payload redaction; trace propagation |
 
 > Note: Non-ASGI helpers default to `logger_name`s (`wsgi.access`, `aiohttp_web.access`, `tornado_web.access`, `sanic_web.access`) distinct from the frameworks' raw stdlib access loggers (`werkzeug`, `aiohttp.access`, `tornado.access`, `sanic.access`) so `fast_logd.configure(filters=...)` suppresses duplicate raw logs without dropping structured audit events.
 
@@ -56,6 +57,7 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 | **`curl_cffi`** | Sync & Async | `instrument_curl_cffi()` | `AuditCurlCffiSession` / `AsyncAuditCurlCffiSession` | Safe `stream=True` / `content_callback`; ContextVar double-audit guard |
 | **`tornado.httpclient`** | Sync & Async | `instrument_tornado_client()` | — | Covers `HTTPClient` & `AsyncHTTPClient`; deduplicates sync→async call; handles `HTTPClientError` & `raise_error=False` |
 | **`pycurl`** | Sync | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | Proxies C type `pycurl.Curl`; tracks `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`; use `.raw_curl` for `CurlMulti` |
+| **`grpcio` (gRPC)** | Sync & Async (`grpc.aio`) | `instrument_grpc_client()` | `GRPCAuditClientInterceptor` / `create_aio_grpc_client_interceptors()` | All 4 RPC types; `-bin` metadata placeholder; `grpc.StatusCode` log levels; streaming message counts |
 
 > Package layout: `src/fast_logd_net/server/` (inbound adapters) and `src/fast_logd_net/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_net`.
 
@@ -327,6 +329,51 @@ instrument_aiohttp_web(aio_app, file="logs/aio.log", log_body=True, log_response
 instrument_tornado(tornado_app, file="logs/tornado.log", log_body=True, log_response_body=True)
 instrument_sanic(sanic_app, file="logs/sanic.log", log_body=True, log_response_body=True)
 ```
+
+---
+
+## gRPC Integration (Sync `grpc` & Async `grpc.aio`)
+
+```python
+import grpc
+import grpc.aio
+from fast_logd_net import (
+    GRPCAccessLogInterceptor,
+    AsyncGRPCAccessLogInterceptor,
+    GRPCAuditClientInterceptor,
+    create_aio_grpc_client_interceptors,
+    instrument_grpc_server,
+    instrument_grpc_client,
+)
+
+# Option A: Global patching (covers grpc.server / grpc.aio.server & insecure/secure channels)
+instrument_grpc_server(
+    file="logs/grpc.log",
+    log_metadata=True,
+    log_response_metadata=True,
+    log_payload=True,
+    log_response_payload=True,
+    redact_sensitive=True,
+)
+instrument_grpc_client(
+    log_metadata=True,
+    log_payload=True,
+    log_response_payload=True,
+    redact_sensitive=True,
+)
+
+# Option B: Explicit interceptors
+# Note: `grpc.aio.Channel` classifies interceptors with `if/elif`, so spread all 4 from
+# `create_aio_grpc_client_interceptors()` to cover unary_unary/unary_stream/stream_unary/stream_stream.
+aio_channel = grpc.aio.insecure_channel(
+    "127.0.0.1:50051",
+    interceptors=create_aio_grpc_client_interceptors(log_metadata=True, log_payload=True),
+)
+```
+
+- Binary metadata keys ending with `-bin` are logged safely as `<binary NB>`.
+- Streaming RPCs record `request_stream_count` / `response_stream_count` in O(1) memory instead of buffering unbounded streams.
+- Protobuf messages are serialized via optional `google.protobuf.json_format.MessageToJson` (with oversize `ByteSize()` pre-check before serialization) and recursively redacted off the GIL.
 
 ---
 

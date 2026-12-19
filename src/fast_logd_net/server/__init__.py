@@ -13,6 +13,12 @@ from .app import (
     instrument_fastapi,
     instrument_starlette,
 )
+from .grpc import (
+    AsyncGRPCAccessLogInterceptor,
+    GRPCAccessLogInterceptor,
+    instrument_grpc_server,
+    uninstrument_grpc_server,
+)
 from .middleware import ASGIAccessLogMiddleware
 from .sanic import instrument_sanic
 from .tornado import (
@@ -40,4 +46,8 @@ __all__ = [
     "TornadoAuditMixin",
     "instrument_tornado",
     "instrument_sanic",
+    "GRPCAccessLogInterceptor",
+    "AsyncGRPCAccessLogInterceptor",
+    "instrument_grpc_server",
+    "uninstrument_grpc_server",
 ]
