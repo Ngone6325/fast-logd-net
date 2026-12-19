@@ -17,7 +17,7 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 - **Zero Double Reads & Streaming Safe**:
   - Inbound uses pure ASGI 3.0 pass-through `receive_tap` / `send_wrapper` (never `BaseHTTPMiddleware`), natively supporting `StreamingResponse`, SSE, and WebSockets.
   - Outbound handles `httpx`/`httpx2` `client.stream()`, `requests`/`niquests` `stream=True`, `aiohttp` streaming responses, `urllib3` `preload_content=False`, and `urllib.request` `read()`/`close()` streams without eagerly buffering large downloads into memory.
-- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.8.1`. Optional integration with FastAPI, Starlette, httpx, httpx2, requests, niquests, aiohttp, urllib3 (plus stdlib `urllib.request`) on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
+- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.8.1` (recommended `>= 0.9.1` for cached `Redactor` hot-path acceleration and `dictConfig` safety). Optional integration with FastAPI, Starlette, httpx, httpx2, requests, niquests, aiohttp, urllib3 (plus stdlib `urllib.request`) on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
 - **Production Polish**: Route templates (`/orders/{order_id}`), slow-request escalation (`slow_request_ms`), status/error log levels (`2xx/3xx -> INFO`, `4xx -> WARNING`, `5xx` & network errors -> `ERROR` with clean collapsed tracebacks), automatic suppression of `httpx`/`httpx2`'s built-in unredacted INFO loggers, double-audit guards, and lowercase JSONL header keys.
 
 ---
@@ -69,7 +69,7 @@ pip install fast-logd-net
 uv pip install fast-logd-net
 ```
 
-Requires `fast-logd >= 0.8.1` (prebuilt wheels available on [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
+Requires `fast-logd >= 0.8.1` (recommended **`>= 0.9.1`** for cached `Redactor` & `dictConfig` fix; prebuilt wheels available on [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
 
 ---
 
@@ -79,7 +79,7 @@ Requires `fast-logd >= 0.8.1` (prebuilt wheels available on [fast-logd Releases]
 
 > If you only log to `stdout`/`stderr` (`file=None, error_file=None`), **skip starting `fast-logd`** — no TCP or Unix socket connection is made. See [`examples/console_demo.py`](examples/console_demo.py).
 
-**Single-terminal mode (`fast-logd >= 0.7.0`, recommended for dev & single-container Docker):**
+**Single-terminal mode (recommended for dev & single-container Docker):**
 
 - **Option 1 — `auto_spawn=True` in Python**: pass `auto_spawn=True` to `instrument_fastapi()` / `instrument_starlette()` / `instrument_app()`, then run `uvicorn` directly — multi-worker processes share one daemon via a file lock and auto-exit when the supervisor exits.
 - **Option 2 — `fast-logd run` CLI wrapper (zero code changes, no `entrypoint.sh` needed in Docker)**:
@@ -89,7 +89,7 @@ Requires `fast-logd >= 0.8.1` (prebuilt wheels available on [fast-logd Releases]
 
 **Standalone daemon modes (for multi-container Compose / K8s sidecar / shared host):**
 
-**Option A — Unix Domain Socket (Linux / macOS / Docker `--network=host`, requires `fast-logd >= 0.5.0`):**
+**Option A — Unix Domain Socket (Linux / macOS / Docker `--network=host`):**
 
 ```bash
 fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir logs
@@ -97,7 +97,7 @@ fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir l
 # Or pass: instrument_fastapi(app, addr="unix:///tmp/fast-logd.sock", ...)
 ```
 
-**Option B — Dynamic random port + `--addr-file` (Windows / cross-platform, avoids port conflicts, requires `fast-logd >= 0.5.0`):**
+**Option B — Dynamic random port + `--addr-file` (Windows / cross-platform, avoids port conflicts):**
 
 ```bash
 # Terminal 1
@@ -180,7 +180,7 @@ uvicorn app:app --workers 4 --no-access-log
   ```bash
   uvicorn examples.console_demo:app --port 8080 --reload --no-access-log
   ```
-- **[`examples/file_demo.py`](examples/file_demo.py)** — rotated/compressed log files + JSONL + outbound `httpx` tracing (uses `auto_spawn=True`, single terminal on `fast-logd >= 0.7.0`):
+- **[`examples/file_demo.py`](examples/file_demo.py)** — rotated/compressed log files + JSONL + outbound `httpx` tracing (uses `auto_spawn=True`, single terminal):
   ```powershell
   uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
   # Or wrap with CLI supervisor (no auto_spawn needed):
@@ -377,7 +377,7 @@ instrument_starlette(
 
 | Parameter | Default | Description |
 |---|---|---|
-| `auto_spawn` / `daemon_allowed_dirs` / `daemon_parent_pid` | `False` / `None` / `None` | Auto-start an embedded shared daemon and forward allowlist/watchdog options (`fast-logd >= 0.7.0`) |
+| `auto_spawn` / `daemon_allowed_dirs` / `daemon_parent_pid` | `False` / `None` / `None` | Auto-start an embedded shared daemon and forward allowlist/watchdog options |
 | `logger_name` | `"asgi.access"` | Logger name for routing/filtering in `fast-logd` |
 | `trace_id_headers` | `("x-request-id", "x-trace-id")` | Incoming request headers checked for trace ID |
 | `response_trace_header` | `"x-request-id"` | Response header injected with active trace ID (`None` disables) |
@@ -409,8 +409,8 @@ instrument_starlette(
 ## Docker Deployment Tips
 
 - **Stdout JSONL mode (simplest, no daemon needed)**: set `console="stdout", file=None, error_file=None, serialize=True, colorize=False` and let Docker / Fluent Bit / Loki collect container stdout.
-- **File logging with rotation/compression**: for single-container Docker, use `fast-logd run --allowed-dir /var/log/app -- uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log` (`fast-logd >= 0.7.0`, no `entrypoint.sh` needed). For a sidecar container, share the same log directory and absolute path (e.g. `/var/log/app`), using `unix:///tmp/fast-logd.sock` on Linux/host-network or `--bind 0.0.0.0:19527` across Compose containers.
-- **Graceful shutdown**: `fast-logd >= 0.4.0` handles both `SIGINT` and Unix `SIGTERM` cleanly.
+- **File logging with rotation/compression**: for single-container Docker, use `fast-logd run --allowed-dir /var/log/app -- uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log` (no `entrypoint.sh` needed). For a sidecar container, share the same log directory and absolute path (e.g. `/var/log/app`), using `unix:///tmp/fast-logd.sock` on Linux/host-network or `--bind 0.0.0.0:19527` across Compose containers.
+- **Graceful shutdown**: `fast-logd` handles both `SIGINT` and Unix `SIGTERM` cleanly.
 - **Timezone & base image**: use `python:3.x-slim` (glibc for `manylinux` wheels) and set `TZ=Asia/Shanghai` with `tzdata` installed so timestamps and `"00:00"` daily rotation align with local time.
 
 ---

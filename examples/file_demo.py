@@ -1,6 +1,6 @@
 """File-logging FastAPI + outbound HTTP audit demo (rotation, compression, JSONL via fast-logd).
 
-Single-terminal quickstart (fast-logd >= 0.7.0, pick either option):
+Single-terminal quickstart (pick either option):
 
    # Option 1 — CLI wrapper (great for dev & single-container Docker, no entrypoint.sh):
    fast-logd run --allowed-dir logs -- uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
@@ -10,11 +10,11 @@ Single-terminal quickstart (fast-logd >= 0.7.0, pick either option):
 
 Or run a standalone daemon manually (multi-container Compose / K8s sidecar / shared host):
 
-   # Mode A (Linux / macOS / Docker, fast-logd >= 0.5.0 — Unix Domain Socket, no TCP port):
+   # Mode A (Linux / macOS / Docker — Unix Domain Socket, no TCP port):
    fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir logs
    # Client env: FAST_LOGD_ADDR=unix:///tmp/fast-logd.sock
 
-   # Mode B (Cross-platform / Windows, fast-logd >= 0.5.0 — dynamic port, no port conflict):
+   # Mode B (Cross-platform / Windows — dynamic port, no port conflict):
    fast-logd --bind 127.0.0.1:0 --addr-file logs/fast-logd.addr --output logs/default.log --allowed-dir logs
    # Client env: FAST_LOGD_ADDR=file:logs/fast-logd.addr
 
@@ -36,11 +36,11 @@ logger = logging.getLogger("demo.file")
 app = FastAPI(title="fast-logd-net file-logging demo")
 
 # 1. Inbound FastAPI: console + main log file + dedicated ERROR log file.
-#    Reads `FAST_LOGD_ADDR` automatically (supports `unix://`, `file:`, and TCP on fast-logd >= 0.5.0).
+#    Reads `FAST_LOGD_ADDR` automatically (supports `unix://`, `file:`, and TCP).
 instrument_fastapi(
     app,
-    auto_spawn=True,                     # Auto-start embedded daemon on fast-logd >= 0.7.0
-    # addr="file:logs/fast-logd.addr",   # Or "unix:///tmp/fast-logd.sock" (fast-logd >= 0.5.0)
+    auto_spawn=True,                     # Auto-start embedded daemon
+    # addr="file:logs/fast-logd.addr",   # Or "unix:///tmp/fast-logd.sock"
     console=True,
     file="logs/api.log",
     error_file="logs/api_error.log",

@@ -16,7 +16,7 @@
 - **零双次读 Body 与流式安全**：
   - 入站采用纯 ASGI 3.0 透传 `receive_tap` / `send_wrapper`（绝不继承 `BaseHTTPMiddleware`），完整兼容 `StreamingResponse`、SSE 与 WebSocket。
   - 出站自动识别流式上传与 `stream=True` / `client.stream()` / `preload_content=False` / `urllib.request` `read()`/`close()` 流式下载，绝不把大文件提前读入内存。
-- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.8.1`，按需适配已安装的 FastAPI / Starlette / httpx / httpx2 / requests / niquests / aiohttp / urllib3（及标准库 `urllib.request`）；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
+- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.8.1`（推荐 **`>= 0.9.1`**，启用 `Redactor` 缓存加速并修复 `dictConfig` 误关停问题），按需适配已安装的 FastAPI / Starlette / httpx / httpx2 / requests / niquests / aiohttp / urllib3（及标准库 `urllib.request`）；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
 - **生产级细节齐备**：路由模板识别（`/orders/{order_id}`）、慢请求自动升 `WARNING`（`slow_request_ms`）、`4xx -> WARNING` / `5xx 与网络异常 -> ERROR`（自动附带折叠堆栈）、`httpx`/`httpx2` 原生明文 INFO 日志自动抑制（避免重复与 URL 敏感词泄露）、`exclude_paths` / `exclude_hosts` / `exclude_url_prefixes` 过滤、防重复审计保护。
 
 ---
@@ -68,7 +68,7 @@ pip install fast-logd-net
 uv pip install fast-logd-net
 ```
 
-依赖 `fast-logd >= 0.8.1`（可从 [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases) 下载对应平台 wheel）。
+依赖 `fast-logd >= 0.8.1`（推荐 **`>= 0.9.1`**，含 `Redactor` 缓存加速与 `dictConfig` 修复；可从 [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases) 下载对应平台 wheel）。
 
 ---
 
@@ -78,7 +78,7 @@ uv pip install fast-logd-net
 
 > 若仅输出到 `stdout`/`stderr`（`file=None, error_file=None`），**无需启动 `fast-logd`**，客户端不会建立任何网络连接。参考 [`examples/console_demo.py`](examples/console_demo.py)。
 
-**单终端模式（`fast-logd >= 0.7.0`，本地开发与单容器 Docker 推荐）：**
+**单终端模式（本地开发与单容器 Docker 推荐）：**
 
 - **方式 1 — Python `auto_spawn=True`**：在 `instrument_fastapi()` / `instrument_starlette()` / `instrument_app()` 中传 `auto_spawn=True`，直接启动 `uvicorn` 即可；多 Worker 通过文件锁共用同一个守护进程，主进程退出时自动清理。
 - **方式 2 — `fast-logd run` CLI 托管（零代码改动、单容器 Docker 免写 `entrypoint.sh`）**：
@@ -88,7 +88,7 @@ uv pip install fast-logd-net
 
 **独立守护进程模式（适合多容器 Compose / K8s Sidecar / 宿主机共享）：**
 
-**方式 A — Unix Domain Socket（推荐用于 Linux / macOS 与 Docker `--network=host`，需 `fast-logd >= 0.5.0`）：**
+**方式 A — Unix Domain Socket（推荐用于 Linux / macOS 与 Docker `--network=host`）：**
 
 ```bash
 fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir logs
@@ -96,7 +96,7 @@ fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir l
 # 或代码中传参：instrument_fastapi(app, addr="unix:///tmp/fast-logd.sock", ...)
 ```
 
-**方式 B — 动态随机端口 + `--addr-file`（Windows / 跨平台推荐，避免端口冲突，需 `fast-logd >= 0.5.0`）：**
+**方式 B — 动态随机端口 + `--addr-file`（Windows / 跨平台推荐，避免端口冲突）：**
 
 ```bash
 # 终端 1
@@ -179,7 +179,7 @@ uvicorn app:app --workers 4 --no-access-log
   ```powershell
   uvicorn examples.console_demo:app --port 8080 --reload --no-access-log
   ```
-- **[`examples/file_demo.py`](examples/file_demo.py)** — 文件轮转压缩 + JSONL + 出站 `httpx` 审计（已开启 `auto_spawn=True`，`fast-logd >= 0.7.0` 单终端直接启动）：
+- **[`examples/file_demo.py`](examples/file_demo.py)** — 文件轮转压缩 + JSONL + 出站 `httpx` 审计（已开启 `auto_spawn=True`，单终端直接启动）：
   ```powershell
   uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
   # 或使用 fast-logd run 托管（无需 auto_spawn）：
@@ -377,7 +377,7 @@ instrument_starlette(
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `auto_spawn` / `daemon_allowed_dirs` / `daemon_parent_pid` | `False` / `None` / `None` | 自动拉起共享守护进程并透传白名单/父进程监控参数（需 `fast-logd >= 0.7.0`） |
+| `auto_spawn` / `daemon_allowed_dirs` / `daemon_parent_pid` | `False` / `None` / `None` | 自动拉起共享守护进程并透传白名单/父进程监控参数 |
 | `logger_name` | `"asgi.access"` | 入站访问日志 logger 名称 |
 | `trace_id_headers` | `("x-request-id", "x-trace-id")` | 提取入站链路 ID 的请求头列表 |
 | `response_trace_header` | `"x-request-id"` | 回写响应头的链路 ID 字段名（`None` 关闭） |
@@ -409,8 +409,8 @@ instrument_starlette(
 ## Docker 部署要点
 
 - **纯 `stdout` JSONL 模式（最简，无需启 `fast-logd`）**：设置 `console="stdout", file=None, error_file=None, serialize=True, colorize=False`，直接由 Docker / Fluent Bit / Loki 采集标准输出。
-- **落盘文件 + 轮转压缩**：单容器 Docker 直接用 `fast-logd run --allowed-dir /var/log/app -- uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log`（`fast-logd >= 0.7.0`，免写 `entrypoint.sh`）；使用独立 Sidecar 时挂载同一日志目录并保持绝对路径一致（如 `/var/log/app`），Linux/同网络推荐 `unix:///tmp/fast-logd.sock`，跨容器 Compose 使用 `--bind 0.0.0.0:19527`（勿映射到宿主机端口）。
-- **优雅停机**：`fast-logd >= 0.4.0` 已原生同时监听 `SIGINT` 与 Unix `SIGTERM`。
+- **落盘文件 + 轮转压缩**：单容器 Docker 直接用 `fast-logd run --allowed-dir /var/log/app -- uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log`（免写 `entrypoint.sh`）；使用独立 Sidecar 时挂载同一日志目录并保持绝对路径一致（如 `/var/log/app`），Linux/同网络推荐 `unix:///tmp/fast-logd.sock`，跨容器 Compose 使用 `--bind 0.0.0.0:19527`（勿映射到宿主机端口）。
+- **优雅停机**：`fast-logd` 已原生同时监听 `SIGINT` 与 Unix `SIGTERM`。
 - **镜像与时区**：推荐 `python:3.x-slim`（兼容 `manylinux` wheel），并安装 `tzdata` 设置 `TZ=Asia/Shanghai`，避免日志时间与 `"00:00"` 轮转偏移 8 小时。
 
 ---
