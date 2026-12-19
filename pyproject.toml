@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fast-logd-asgi"
-version = "0.2.0"
+version = "0.3.0"
 description = "Inbound ASGI (FastAPI/Starlette) & outbound HTTP (httpx/requests/aiohttp) audit logging powered by fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }
