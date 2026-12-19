@@ -1,0 +1,485 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Iterator
+
+import pytest
+from fastapi import FastAPI, WebSocket
+from fastapi.responses import StreamingResponse
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+import fast_logd
+from fast_logd_asgi import AccessLogMiddleware, instrument_fastapi, instrument_starlette
+
+if TYPE_CHECKING:
+    from conftest import DaemonHandle
+
+
+class NestedCreds(BaseModel):
+    client_secret: str
+    region: str
+
+
+class LoginPayload(BaseModel):
+    username: str
+    password: str
+    nested: NestedCreds
+
+
+def _read_access_rows(json_log) -> list[dict]:
+    return [
+        row
+        for line in json_log.read_text(encoding="utf-8").splitlines()
+        if (row := json.loads(line)).get("logger") == "asgi.access"
+    ]
+
+
+def test_fastapi_access_log_trace_propagation_and_route_template(daemon: DaemonHandle) -> None:
+    text_log = daemon.log_dir / "access.log"
+    json_log = daemon.log_dir / "access.jsonl"
+
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(text_log, level="INFO")
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    biz_logger = logging.getLogger("biz.orders")
+
+    @app.get("/orders/{order_id}")
+    async def get_order(order_id: int, verbose: int = 0):
+        biz_logger.info("loading order=%d verbose=%d", order_id, verbose)
+        return {"order_id": order_id, "trace_id": fast_logd.get_trace_id()}
+
+    with TestClient(app) as tc:
+        r1 = tc.get("/orders/1001?verbose=1", headers={"X-Request-ID": "req-custom-1"})
+        assert r1.status_code == 200
+        assert r1.headers["x-request-id"] == "req-custom-1"
+        assert r1.json()["trace_id"] == "req-custom-1"
+
+        r2 = tc.get("/orders/2002")
+        assert r2.status_code == 200
+        auto_tid = r2.headers["x-request-id"]
+        assert len(auto_tid) == 32
+        assert r2.json()["trace_id"] == auto_tid
+
+    assert fast_logd.flush(3000)
+
+    text = text_log.read_text(encoding="utf-8")
+    assert "trace=req-custom-1" in text
+    assert "loading order=1001 verbose=1" in text
+    assert "GET /orders/1001?verbose=1 200" in text
+
+    rows = [json.loads(line) for line in json_log.read_text(encoding="utf-8").splitlines()]
+    access_rows = [r for r in rows if r["logger"] == "asgi.access"]
+    assert len(access_rows) == 2
+    assert access_rows[0]["trace_id"] == "req-custom-1"
+    assert access_rows[0]["path"] == "/orders/1001"
+    assert access_rows[0]["route"] == "/orders/{order_id}"
+    assert access_rows[0]["query"] == "verbose=1"
+    assert access_rows[0]["status"] == 200
+    assert access_rows[1]["trace_id"] == auto_tid
+
+
+def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) -> None:
+    text_log = daemon.log_dir / "audit.log"
+    json_log = daemon.log_dir / "audit.jsonl"
+
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(text_log, level="INFO")
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    app = FastAPI()
+    app.add_middleware(
+        AccessLogMiddleware,
+        log_headers=("user-agent", "authorization", "x-api-key"),
+        log_body=True,
+        redact_sensitive=True,
+    )
+
+    @app.post("/login")
+    async def login(payload: LoginPayload):
+        # Endpoint must receive the original unredacted payload cleanly.
+        return {
+            "user": payload.username,
+            "pwd_len": len(payload.password),
+            "sec_len": len(payload.nested.client_secret),
+        }
+
+    with TestClient(app) as tc:
+        resp = tc.post(
+            "/login",
+            json={
+                "username": "alice",
+                "password": "my-super-password",
+                "nested": {"client_secret": "sec-999", "region": "us-east"},
+            },
+            headers={
+                "Authorization": "Bearer secret-jwt",
+                "X-API-Key": "ak-secret-123",
+                "User-Agent": "pytest-client",
+                "X-Ignored-Header": "should-not-log",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {"user": "alice", "pwd_len": 17, "sec_len": 7}
+
+    assert fast_logd.flush(3000)
+
+    text = text_log.read_text(encoding="utf-8")
+    assert "my-super-password" not in text
+    assert "sec-999" not in text
+    assert "secret-jwt" not in text
+    assert "ak-secret-123" not in text
+    assert "should-not-log" not in text
+
+    rows = _read_access_rows(json_log)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["headers"]["authorization"] == "******"
+    assert row["headers"]["x-api-key"] == "******"
+    assert row["headers"]["user-agent"] == "pytest-client"
+    assert "x-ignored-header" not in row["headers"]
+    assert row["body"]["username"] == "alice"
+    assert row["body"]["password"] == "******"
+    assert row["body"]["nested"]["client_secret"] == "******"
+    assert row["body"]["nested"]["region"] == "us-east"
+
+
+def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> None:
+    json_log = daemon.log_dir / "oversize.jsonl"
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    app_safe = FastAPI()
+    app_safe.add_middleware(
+        AccessLogMiddleware,
+        log_body=True,
+        max_body_bytes=48,
+        redact_sensitive=True,
+    )
+
+    @app_safe.post("/big")
+    async def big_safe(data: dict[str, str]):
+        return {"len": len(data["blob"])}
+
+    app_raw = FastAPI()
+    app_raw.add_middleware(
+        AccessLogMiddleware,
+        log_body=True,
+        max_body_bytes=48,
+        redact_sensitive=False,
+    )
+
+    @app_raw.post("/big-raw")
+    async def big_raw(data: dict[str, str]):
+        return {"len": len(data["blob"])}
+
+    big_payload = {"password": "must-never-leak", "blob": "A" * 300}
+    with TestClient(app_safe) as tc:
+        r1 = tc.post("/big", json=big_payload)
+        assert r1.status_code == 200
+        assert r1.json() == {"len": 300}
+
+    with TestClient(app_raw) as tc:
+        r2 = tc.post("/big-raw", json={"blob": "B" * 300})
+        assert r2.status_code == 200
+        assert r2.json() == {"len": 300}
+
+    assert fast_logd.flush(3000)
+    raw_text = json_log.read_text(encoding="utf-8")
+    assert "must-never-leak" not in raw_text
+
+    rows = _read_access_rows(json_log)
+    assert len(rows) == 2
+    assert "body_omitted" in rows[0]
+    assert "body" not in rows[0]
+    assert rows[1]["body"].endswith("...(truncated)")
+
+
+def test_streaming_response_and_websocket_passthrough(daemon: DaemonHandle) -> None:
+    json_log = daemon.log_dir / "stream.jsonl"
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware, log_body=True)
+
+    @app.get("/sse")
+    async def sse():
+        def gen() -> Iterator[str]:
+            for i in range(3):
+                yield f"data: item-{i}\n\n"
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    @app.websocket("/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        await websocket.accept()
+        msg = await websocket.receive_text()
+        await websocket.send_text(f"echo:{msg}")
+        await websocket.close()
+
+    with TestClient(app) as tc:
+        resp = tc.get("/sse")
+        assert resp.status_code == 200
+        assert resp.text == "data: item-0\n\ndata: item-1\n\ndata: item-2\n\n"
+
+        with tc.websocket_connect("/ws") as ws:
+            ws.send_text("hello")
+            assert ws.receive_text() == "echo:hello"
+
+    assert fast_logd.flush(3000)
+    rows = _read_access_rows(json_log)
+    assert len(rows) == 1
+    assert rows[0]["path"] == "/sse"
+    assert rows[0]["status"] == 200
+
+
+def test_exclude_paths_slow_requests_4xx_and_unhandled_500(daemon: DaemonHandle) -> None:
+    text_log = daemon.log_dir / "levels.log"
+    json_log = daemon.log_dir / "levels.jsonl"
+
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(text_log, level="INFO")
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    app = FastAPI()
+    app.add_middleware(
+        AccessLogMiddleware,
+        exclude_paths=("/health",),
+        exclude_prefixes=("/static/",),
+        slow_request_ms=25.0,
+        warn_on_4xx=True,
+        clean_traceback=True,
+    )
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True}
+
+    @app.get("/static/app.js")
+    async def static_js():
+        return {"js": True}
+
+    @app.get("/slow")
+    async def slow():
+        time.sleep(0.04)
+        return {"slow": True}
+
+    def boom_inner() -> float:
+        return 1 / 0
+
+    @app.get("/crash")
+    async def crash():
+        return {"val": boom_inner()}
+
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        assert tc.get("/health").status_code == 200
+        assert tc.get("/static/app.js").status_code == 200
+        assert tc.get("/slow").status_code == 200
+        assert tc.get("/not-found").status_code == 404
+        assert tc.get("/crash", headers={"X-Request-ID": "tx-crash-500"}).status_code == 500
+
+    assert fast_logd.flush(3000)
+    rows = _read_access_rows(json_log)
+    by_path = {r["path"]: r for r in rows}
+
+    assert "/health" not in by_path
+    assert "/static/app.js" not in by_path
+
+    assert by_path["/slow"]["level"] == "WARNING"
+    assert by_path["/slow"]["slow"] is True
+
+    assert by_path["/not-found"]["level"] == "WARNING"
+    assert by_path["/not-found"]["status"] == 404
+
+    assert by_path["/crash"]["level"] == "ERROR"
+    assert by_path["/crash"]["status"] == 500
+    assert by_path["/crash"]["trace_id"] == "tx-crash-500"
+    assert "ZeroDivisionError" in by_path["/crash"]["exc"]
+    assert "in boom_inner" in by_path["/crash"]["exc"]
+    assert "framework frame(s) hidden" in by_path["/crash"]["exc"]
+
+
+def test_trust_proxy_headers_and_granian_string_port(daemon: DaemonHandle) -> None:
+    json_log = daemon.log_dir / "proxy.jsonl"
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    async def raw_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    mw = AccessLogMiddleware(raw_app, trust_proxy_headers=True)
+
+    async def run() -> None:
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/ping",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", b"203.0.113.42, 10.0.0.5")],
+            "client": ("127.0.0.1", "54321"),  # Granian passes port as str
+        }
+
+        async def recv():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(_msg):
+            return None
+
+        await mw(scope, recv, send)
+
+    asyncio.run(run())
+    assert fast_logd.flush(3000)
+
+    rows = [json.loads(line) for line in json_log.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["client_ip"] == "203.0.113.42"
+    assert rows[0]["client_port"] == 54321
+
+
+def test_instrument_fastapi_preserves_lifespan_and_flushes_on_shutdown(
+    daemon: DaemonHandle,
+) -> None:
+    events: list[str] = []
+    api_log = daemon.log_dir / "instrumented.log"
+
+    @asynccontextmanager
+    async def user_lifespan(_app: FastAPI):
+        events.append("startup")
+        yield
+        events.append("shutdown")
+
+    app = FastAPI(lifespan=user_lifespan)
+
+    @app.get("/ping")
+    async def ping():
+        return {"pong": True}
+
+    fast_logd.close(1000)
+    instrument_fastapi(
+        app,
+        addr=daemon.addr,
+        console=False,
+        file=api_log,
+        level="INFO",
+    )
+
+    with TestClient(app) as tc:
+        r = tc.get("/ping")
+        assert r.status_code == 200
+
+    assert events == ["startup", "shutdown"]
+    # Lifespan exit must have automatically flushed & closed fast-logd!
+    assert fast_logd.get_client() is None
+    assert "GET /ping 200" in api_log.read_text(encoding="utf-8")
+
+
+def test_graceful_fallback_without_fast_logd_configured(caplog: pytest.LogCaptureFixture) -> None:
+    fast_logd.close(1000)
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+
+    @app.get("/hello")
+    async def hello():
+        return {"hi": True}
+
+    with caplog.at_level(logging.INFO, logger="asgi.access"):
+        with TestClient(app) as tc:
+            assert tc.get("/hello").status_code == 200
+
+    assert any("GET /hello 200" in rec.message for rec in caplog.records)
+
+
+def test_pure_starlette_middleware_and_route_template(daemon: DaemonHandle) -> None:
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    json_log = daemon.log_dir / "starlette.jsonl"
+    fast_logd.configure(addr=daemon.addr, console=False)
+    fast_logd.add_file(json_log, level="INFO", serialize=True)
+
+    async def update_user(request: Request) -> JSONResponse:
+        body = await request.json()
+        return JSONResponse(
+            {
+                "user_id": request.path_params["user_id"],
+                "trace_id": fast_logd.get_trace_id(),
+                "pwd_len": len(body["password"]),
+            }
+        )
+
+    app = Starlette(
+        routes=[Route("/users/{user_id}", update_user, methods=["POST"])],
+        middleware=[
+            Middleware(
+                AccessLogMiddleware,
+                log_headers=("authorization", "user-agent"),
+                log_body=True,
+                redact_sensitive=True,
+            )
+        ],
+    )
+
+    with StarletteTestClient(app) as tc:
+        resp = tc.post(
+            "/users/u-42",
+            json={"name": "bob", "password": "starlette-secret"},
+            headers={"Authorization": "Bearer s-tok", "X-Request-ID": "st-req-1"},
+        )
+        assert resp.status_code == 200
+        assert resp.headers["x-request-id"] == "st-req-1"
+        assert resp.json() == {"user_id": "u-42", "trace_id": "st-req-1", "pwd_len": 16}
+
+    assert fast_logd.flush(3000)
+    rows = _read_access_rows(json_log)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["route"] == "/users/{user_id}"
+    assert row["path"] == "/users/u-42"
+    assert row["trace_id"] == "st-req-1"
+    assert row["headers"]["authorization"] == "******"
+    assert row["body"]["name"] == "bob"
+    assert row["body"]["password"] == "******"
+
+
+def test_instrument_starlette_preserves_lifespan_and_flushes(daemon: DaemonHandle) -> None:
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    events: list[str] = []
+    st_log = daemon.log_dir / "starlette_inst.log"
+
+    @asynccontextmanager
+    async def st_lifespan(_app: Starlette):
+        events.append("start")
+        yield
+        events.append("stop")
+
+    async def ping(_request: Request) -> JSONResponse:
+        return JSONResponse({"ok": True})
+
+    app = Starlette(routes=[Route("/ping", ping)], lifespan=st_lifespan)
+    fast_logd.close(1000)
+    instrument_starlette(app, addr=daemon.addr, console=False, file=st_log, level="INFO")
+
+    with StarletteTestClient(app) as tc:
+        assert tc.get("/ping").status_code == 200
+
+    assert events == ["start", "stop"]
+    assert fast_logd.get_client() is None
+    assert "GET /ping 200" in st_log.read_text(encoding="utf-8")
