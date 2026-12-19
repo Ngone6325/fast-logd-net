@@ -5,8 +5,8 @@
 High-performance **inbound ASGI & outbound HTTP audit logging** for Python — powered by **[fast-logd](https://github.com/Ngone6325/fast-logd)**'s Rust off-GIL background thread:
 
 - **Inbound (ASGI 3.0)**: Zero-double-read access & bidirectional audit middleware for **FastAPI, Starlette, Litestar**, and any ASGI 3.0 app.
-- **Outbound (HTTP Clients)**: Both one-line global instrumentation and explicit per-client adapters for **`httpx` (sync & async), `requests`, and `aiohttp`**.
-- **End-to-End Trace Propagation**: Extracts/generates `X-Request-ID` on inbound requests → binds `fast_logd.TRACE_ID` for business `logging` → automatically injects `X-Request-ID` into outgoing `httpx` / `requests` / `aiohttp` calls.
+- **Outbound (HTTP Clients)**: Both one-line global instrumentation and explicit per-client adapters for **`httpx` (sync & async), `httpx2` (sync & async), `requests`, `niquests` (sync & async), `aiohttp`, `urllib3`, and stdlib `urllib.request`**.
+- **End-to-End Trace Propagation**: Extracts/generates `X-Request-ID` on inbound requests → binds `fast_logd.TRACE_ID` for business `logging` → automatically injects `X-Request-ID` into outgoing `httpx` / `httpx2` / `requests` / `niquests` / `aiohttp` / `urllib3` / `urllib.request` calls.
 
 ---
 
@@ -16,8 +16,8 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 - **Zero-Leak Oversize Protection**: When `redact_sensitive=True` and a payload exceeds `max_body_bytes` / `max_response_body_bytes`, buffering stops immediately and the partial payload is omitted instead of logging truncated mid-JSON fragments that could leak secrets.
 - **Zero Double Reads & Streaming Safe**:
   - Inbound uses pure ASGI 3.0 pass-through `receive_tap` / `send_wrapper` (never `BaseHTTPMiddleware`), natively supporting `StreamingResponse`, SSE, and WebSockets.
-  - Outbound handles `httpx` `client.stream()`, `requests` `stream=True` / file-like uploads, and `aiohttp` streaming responses without eagerly buffering large downloads into memory.
-- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.4.0`. Optional integration with FastAPI, Starlette, httpx, requests, and aiohttp on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
+  - Outbound handles `httpx`/`httpx2` `client.stream()`, `requests`/`niquests` `stream=True`, `aiohttp` streaming responses, `urllib3` `preload_content=False`, and `urllib.request` `read()`/`close()` streams without eagerly buffering large downloads into memory.
+- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.4.0`. Optional integration with FastAPI, Starlette, httpx, httpx2, requests, niquests, aiohttp, urllib3 (plus stdlib `urllib.request`) on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
 - **Production Polish**: Route templates (`/orders/{order_id}`), slow-request escalation (`slow_request_ms`), status/error log levels (`2xx/3xx -> INFO`, `4xx -> WARNING`, `5xx` & network errors -> `ERROR` with clean collapsed tracebacks), automatic suppression of `httpx`'s built-in unredacted INFO logger, double-audit guards, and lowercase JSONL header keys.
 
 ---
@@ -159,7 +159,8 @@ Every supported client provides both **zero-code global patching** and **explici
 
 > **Important scope notes**:
 > - Call `instrument_http_clients()` at **module top-level** or inside **`lifespan`** (not under `if __name__ == "__main__":`) so every worker process applies the patch.
-> - `httpx` and `requests` patch class-level `send()`, so clients created **before or after** `instrument_http_clients()` are automatically audited across all modules in the same process.
+> - `httpx`, `httpx2`, `requests`, `niquests`, `urllib3`, and `urllib.request` patch class-level `send()` / `urlopen()` / `open()`, so clients created **before or after** `instrument_http_clients()` are automatically audited across all modules in the same process.
+> - `requests` calls made while both `requests` and `urllib3` are instrumented are automatically deduplicated (only the `requests` event is emitted).
 > - `aiohttp` patches `ClientSession.__init__()`, so **only new `ClientSession` instances created after** `instrument_aiohttp()` / `instrument_http_clients()` are audited.
 
 ### `httpx` (Sync `Client` & Async `AsyncClient`)
@@ -225,6 +226,40 @@ async with aiohttp.ClientSession(trace_configs=[tc]) as session:
         data = await resp.json()
 ```
 
+### `urllib3` (`urllib3.request`, `PoolManager`, `ProxyManager`, `HTTPConnectionPool`)
+
+```python
+import urllib3
+from fast_logd_asgi import (
+    AuditPoolManager,
+    instrument_urllib3,
+    uninstrument_urllib3,
+)
+
+# Option A: Global instrumentation (covers urllib3.request, PoolManager, ProxyManager, and pools)
+instrument_urllib3(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# Option B: Explicit AuditPoolManager
+pm = AuditPoolManager(audit_kwargs={"log_request_body": True, "log_response_body": True})
+resp = pm.request("POST", "https://api.example.com/pay", json={"token": "abc"})
+```
+
+### `httpx2`, `niquests`, and stdlib `urllib.request`
+
+```python
+import httpx2, niquests, urllib.request
+from fast_logd_asgi import (
+    AuditHttpx2Transport, AsyncAuditHttpx2Transport, instrument_httpx2,
+    AuditNiquestsSession, AsyncAuditNiquestsSession, instrument_niquests,
+    instrument_urllib,
+)
+
+# Global instrumentation (or use `instrument_http_clients()` to enable all installed clients at once)
+instrument_httpx2(log_request_body=True, log_response_body=True)    # Suppresses raw "httpx2" INFO logger
+instrument_niquests(log_request_body=True, log_response_body=True)  # Sync Session & async AsyncSession
+instrument_urllib(log_request_body=True, log_response_body=True)    # stdlib urlopen & build_opener()
+```
+
 ---
 
 ## Starlette / Pure ASGI Integration
@@ -286,7 +321,7 @@ instrument_starlette(
 | `exclude_paths` / `exclude_prefixes` | `()` | Exact or prefix paths excluded from access logging |
 | `trust_proxy_headers` / `clean_traceback` | `False` / `True` | Extract client IP from `X-Forwarded-For`; collapse ASGI frames on `500` |
 
-### Outbound (`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_requests` / `instrument_aiohttp`)
+### Outbound (`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`)
 
 | Parameter | Default | Description |
 |---|---|---|

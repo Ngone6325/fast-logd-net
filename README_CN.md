@@ -4,7 +4,7 @@
 
 基于 **[fast-logd](https://github.com/Ngone6325/fast-logd)** Rust 脱 GIL 后台线程的高性能 **全链路 HTTP 审计日志库**：
 - **入站（Inbound）**：纯 ASGI 3.0 访问与双向审计中间件（适配 **FastAPI、Starlette、Litestar** 及任意 ASGI 3.0 应用）
-- **出站（Outbound）**：零侵入与显式双模式 HTTP 客户端审计（原生适配 **`httpx` 同步/异步、`requests`、`aiohttp`**）
+- **出站（Outbound）**：零侵入与显式双模式 HTTP 客户端审计（原生适配 **`httpx` 同步/异步、`httpx2` 同步/异步、`requests`、`niquests` 同步/异步、`aiohttp`、`urllib3` 及标准库 `urllib.request`**）
 - **全链路自动透传**：入站自动提取/生成 `X-Request-ID` → 绑定业务 `logging` → 出站自动注入下游请求头 `X-Request-ID`，串联完整调用链。
 
 ---
@@ -15,8 +15,8 @@
 - **超大报文零泄露保护**：开启 `redact_sensitive=True` 且报文超过 `max_body_bytes` / `max_response_body_bytes` 时立即停止缓冲并标记省略，绝不把截断后的残缺 JSON 原始写入日志导致敏感字段泄露。
 - **零双次读 Body 与流式安全**：
   - 入站采用纯 ASGI 3.0 透传 `receive_tap` / `send_wrapper`（绝不继承 `BaseHTTPMiddleware`），完整兼容 `StreamingResponse`、SSE 与 WebSocket。
-  - 出站自动识别流式上传与 `stream=True` / `client.stream()` 流式下载，绝不把大文件提前读入内存。
-- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.4.0`，按需适配已安装的 FastAPI / Starlette / httpx / requests / aiohttp；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
+  - 出站自动识别流式上传与 `stream=True` / `client.stream()` / `preload_content=False` / `urllib.request` `read()`/`close()` 流式下载，绝不把大文件提前读入内存。
+- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.4.0`，按需适配已安装的 FastAPI / Starlette / httpx / httpx2 / requests / niquests / aiohttp / urllib3（及标准库 `urllib.request`）；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
 - **生产级细节齐备**：路由模板识别（`/orders/{order_id}`）、慢请求自动升 `WARNING`（`slow_request_ms`）、`4xx -> WARNING` / `5xx 与网络异常 -> ERROR`（自动附带折叠堆栈）、`httpx` 原生明文 INFO 日志自动抑制（避免重复与 URL 敏感词泄露）、`exclude_paths` / `exclude_hosts` / `exclude_url_prefixes` 过滤、防重复审计保护。
 
 ---
@@ -159,7 +159,8 @@ uvicorn app:app --workers 4 --no-access-log
 
 > **全局启用注意事项**：
 > - 请将 `instrument_http_clients()` 放在**模块顶层**或 **`lifespan`** 中（不要放在 `if __name__ == "__main__":` 内），确保每个 Worker 进程均已生效。
-> - `httpx` 与 `requests` patch 类级 `send()`，同进程其他文件**先创建或后创建**的 `Client` / `AsyncClient` / `Session` 都会自动记录审计日志。
+> - `httpx`、`httpx2`、`requests`、`niquests`、`urllib3`、`urllib.request` patch 类级 `send()` / `urlopen()` / `open()`，同进程其他文件**先创建或后创建**的实例都会自动记录审计日志。
+> - 同时启用 `requests` 与 `urllib3` 时内置去重，`requests` 底层调用的 `urllib3` 不会重复打印。
 > - `aiohttp` patch `ClientSession.__init__()`，**仅对调用之后新建的 `ClientSession` 生效**。
 
 ### `httpx`（同步 `Client` + 异步 `AsyncClient`）
@@ -225,6 +226,40 @@ async with aiohttp.ClientSession(trace_configs=[tc]) as session:
         data = await resp.json()
 ```
 
+### `urllib3`（`urllib3.request`、`PoolManager`、`ProxyManager`、`HTTPConnectionPool`）
+
+```python
+import urllib3
+from fast_logd_asgi import (
+    AuditPoolManager,
+    instrument_urllib3,
+    uninstrument_urllib3,
+)
+
+# 方式 A：全局零侵入（覆盖 urllib3.request、PoolManager、ProxyManager 与连接池）
+instrument_urllib3(log_request_body=True, log_response_body=True, redact_sensitive=True)
+
+# 方式 B：显式使用 AuditPoolManager
+pm = AuditPoolManager(audit_kwargs={"log_request_body": True, "log_response_body": True})
+resp = pm.request("POST", "https://api.example.com/pay", json={"token": "abc"})
+```
+
+### `httpx2`、`niquests` 与标准库 `urllib.request`
+
+```python
+import httpx2, niquests, urllib.request
+from fast_logd_asgi import (
+    AuditHttpx2Transport, AsyncAuditHttpx2Transport, instrument_httpx2,
+    AuditNiquestsSession, AsyncAuditNiquestsSession, instrument_niquests,
+    instrument_urllib,
+)
+
+# 全局启用（也可直接用 `instrument_http_clients()` 一键启用全部已安装客户端）
+instrument_httpx2(log_request_body=True, log_response_body=True)    # 自动抑制原生 "httpx2" INFO 日志
+instrument_niquests(log_request_body=True, log_response_body=True)  # 覆盖同步 Session 与异步 AsyncSession
+instrument_urllib(log_request_body=True, log_response_body=True)    # 覆盖 urlopen() 与 build_opener()
+```
+
 ---
 
 ## Starlette / 纯 ASGI 接入
@@ -286,7 +321,7 @@ instrument_starlette(
 | `exclude_paths` / `exclude_prefixes` | `()` | 精确或前缀忽略探针/静态路径 |
 | `trust_proxy_headers` / `clean_traceback` | `False` / `True` | 信任 `X-Forwarded-For`/`X-Real-IP`；500 折叠框架堆栈 |
 
-### 出站审计（`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_requests` / `instrument_aiohttp`）
+### 出站审计（`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`）
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|

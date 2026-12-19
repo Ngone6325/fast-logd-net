@@ -44,8 +44,8 @@ def test_fastapi_access_log_trace_propagation_and_route_template(daemon: DaemonH
     json_log = daemon.log_dir / "access.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
-    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx", "httpx2"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx", "httpx2"])
 
     app = FastAPI()
     app.add_middleware(AccessLogMiddleware)
@@ -91,8 +91,8 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
     json_log = daemon.log_dir / "audit.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
-    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx", "httpx2"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx", "httpx2"])
 
     app = FastAPI()
     app.add_middleware(
@@ -246,8 +246,8 @@ def test_exclude_paths_slow_requests_4xx_and_unhandled_500(daemon: DaemonHandle)
     json_log = daemon.log_dir / "levels.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
-    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx", "httpx2"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx", "httpx2"])
 
     app = FastAPI()
     app.add_middleware(
@@ -492,8 +492,8 @@ def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle
     json_log = daemon.log_dir / "inbound_bidi.jsonl"
 
     fast_logd.configure(addr=daemon.addr, console=False)
-    fast_logd.add_file(text_log, level="INFO", filters=["httpx"])
-    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx"])
+    fast_logd.add_file(text_log, level="INFO", filters=["httpx", "httpx2"])
+    fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx", "httpx2"])
 
     app = FastAPI()
     app.add_middleware(

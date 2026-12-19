@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from ._common import (
     BODYLESS_METHODS,
+    SUPPRESS_URLLIB3_AUDIT,
     capture_bytes_payload,
     headers_to_raw_pairs,
 )
@@ -110,6 +111,7 @@ def _send_with_audit(
     is_streaming = bool(kwargs.get("stream", False))
 
     start = time.perf_counter()
+    sup_tok = SUPPRESS_URLLIB3_AUDIT.set(True)
     try:
         response = send_fn(request, *args, **kwargs)
     except BaseException as exc:
@@ -127,6 +129,8 @@ def _send_with_audit(
             exc=exc,
         )
         raise
+    finally:
+        SUPPRESS_URLLIB3_AUDIT.reset(sup_tok)
 
     duration_ms = (time.perf_counter() - start) * 1000.0
     resp_headers = headers_to_raw_pairs(response.headers) if config.wants_response_headers else None

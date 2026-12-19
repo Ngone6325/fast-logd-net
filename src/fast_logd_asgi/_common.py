@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Iterable, Optional, Sequence, Union
 
 import fast_logd
@@ -37,6 +38,12 @@ DEFAULT_TRACE_ID_HEADERS: tuple[str, ...] = (
 DEFAULT_OUTBOUND_TRACE_HEADER: str = "x-request-id"
 
 BODYLESS_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# Set while a higher-level client built on urllib3 (e.g. `requests`) is actively auditing a call
+# so `instrument_urllib3()` does not emit duplicate entries for the underlying pool request.
+SUPPRESS_URLLIB3_AUDIT: ContextVar[bool] = ContextVar(
+    "fast_logd_suppress_urllib3_audit", default=False
+)
 
 
 def normalize_header_selector(
