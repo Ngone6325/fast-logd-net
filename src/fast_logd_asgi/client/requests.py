@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from .._common import (
     BODYLESS_METHODS,
+    SUPPRESS_HTTP_CLIENT_AUDIT,
     SUPPRESS_URLLIB3_AUDIT,
     capture_bytes_payload,
     headers_to_raw_pairs,
@@ -112,6 +113,7 @@ def _send_with_audit(
 
     start = time.perf_counter()
     sup_tok = SUPPRESS_URLLIB3_AUDIT.set(True)
+    http_sup_tok = SUPPRESS_HTTP_CLIENT_AUDIT.set(True)
     try:
         response = send_fn(request, *args, **kwargs)
     except BaseException as exc:
@@ -130,6 +132,7 @@ def _send_with_audit(
         )
         raise
     finally:
+        SUPPRESS_HTTP_CLIENT_AUDIT.reset(http_sup_tok)
         SUPPRESS_URLLIB3_AUDIT.reset(sup_tok)
 
     duration_ms = (time.perf_counter() - start) * 1000.0

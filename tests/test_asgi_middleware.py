@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 import fast_logd
-from fast_logd_asgi import AccessLogMiddleware, instrument_fastapi, instrument_starlette
+from fast_logd_asgi import ASGIAccessLogMiddleware, instrument_fastapi, instrument_starlette
 
 if TYPE_CHECKING:
     from conftest import DaemonHandle
@@ -48,7 +48,7 @@ def test_fastapi_access_log_trace_propagation_and_route_template(daemon: DaemonH
     fast_logd.add_file(json_log, level="INFO", serialize=True, filters=["httpx", "httpx2"])
 
     app = FastAPI()
-    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(ASGIAccessLogMiddleware)
     biz_logger = logging.getLogger("biz.orders")
 
     @app.get("/orders/{order_id}")
@@ -96,7 +96,7 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
 
     app = FastAPI()
     app.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         log_headers=("user-agent", "authorization", "x-api-key"),
         log_body=True,
         redact_sensitive=True,
@@ -158,7 +158,7 @@ def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> Non
 
     app_safe = FastAPI()
     app_safe.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         log_body=True,
         max_body_bytes=48,
         redact_sensitive=True,
@@ -170,7 +170,7 @@ def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> Non
 
     app_raw = FastAPI()
     app_raw.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         log_body=True,
         max_body_bytes=48,
         redact_sensitive=False,
@@ -208,7 +208,7 @@ def test_streaming_response_and_websocket_passthrough(daemon: DaemonHandle) -> N
     fast_logd.add_file(json_log, level="INFO", serialize=True)
 
     app = FastAPI()
-    app.add_middleware(AccessLogMiddleware, log_body=True)
+    app.add_middleware(ASGIAccessLogMiddleware, log_body=True)
 
     @app.get("/sse")
     async def sse():
@@ -251,7 +251,7 @@ def test_exclude_paths_slow_requests_4xx_and_unhandled_500(daemon: DaemonHandle)
 
     app = FastAPI()
     app.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         exclude_paths=("/health",),
         exclude_prefixes=("/static/",),
         slow_request_ms=25.0,
@@ -316,7 +316,7 @@ def test_trust_proxy_headers_and_granian_string_port(daemon: DaemonHandle) -> No
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
-    mw = AccessLogMiddleware(raw_app, trust_proxy_headers=True)
+    mw = ASGIAccessLogMiddleware(raw_app, trust_proxy_headers=True)
 
     async def run() -> None:
         scope = {
@@ -385,7 +385,7 @@ def test_instrument_fastapi_preserves_lifespan_and_flushes_on_shutdown(
 def test_graceful_fallback_without_fast_logd_configured(caplog: pytest.LogCaptureFixture) -> None:
     fast_logd.close(1000)
     app = FastAPI()
-    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(ASGIAccessLogMiddleware)
 
     @app.get("/hello")
     async def hello():
@@ -424,7 +424,7 @@ def test_pure_starlette_middleware_and_route_template(daemon: DaemonHandle) -> N
         routes=[Route("/users/{user_id}", update_user, methods=["POST"])],
         middleware=[
             Middleware(
-                AccessLogMiddleware,
+                ASGIAccessLogMiddleware,
                 log_headers=("authorization", "user-agent"),
                 log_body=True,
                 redact_sensitive=True,
@@ -497,7 +497,7 @@ def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle
 
     app = FastAPI()
     app.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         log_headers=("authorization", "content-type"),
         log_response_headers=("set-cookie", "x-server"),
         log_body=True,

@@ -3,8 +3,8 @@
 [English](README.md) | **简体中文**
 
 基于 **[fast-logd](https://github.com/Ngone6325/fast-logd)** Rust 脱 GIL 后台线程的高性能 **全链路 HTTP 审计日志库**：
-- **入站（Inbound）**：纯 ASGI 3.0 访问与双向审计中间件（适配 **FastAPI、Starlette、Litestar** 及任意 ASGI 3.0 应用）
-- **出站（Outbound）**：零侵入与显式双模式 HTTP 客户端审计（原生适配 **`httpx` 同步/异步、`httpx2` 同步/异步、`requests`、`niquests` 同步/异步、`aiohttp`、`urllib3` 及标准库 `urllib.request`**）
+- **入站（Web 框架）**：零双次读访问与双向审计中间件（内置支持 **FastAPI、Starlette、PEP 3333 WSGI（Flask / Django WSGI / Falcon / Bottle）、`aiohttp.web`、Tornado、Sanic 原生模式**，以及 **Litestar** 等任意 ASGI 3.0 应用）
+- **出站（11 个 HTTP 客户端）**：零侵入与显式双模式审计（原生适配 **`httpx` 同步/异步、`httpx2` 同步/异步、`requests`、`niquests` 同步/异步、`aiohttp`、`urllib3`、标准库 `urllib.request`、标准库 `http.client`、`curl_cffi` 同步/异步、`tornado.httpclient` 同步/异步、`pycurl`**）
 - **全链路自动透传**：入站自动提取/生成 `X-Request-ID` → 绑定业务 `logging` → 出站自动注入下游请求头 `X-Request-ID`，串联完整调用链。
 
 ---
@@ -25,29 +25,38 @@
 
 ### Web 框架（入站）
 
-| 状态 | 框架 | 说明 |
-|---|---|---|
-| **内置封装** | **FastAPI**、**Starlette** | `instrument_fastapi()` / `instrument_starlette()`（保留原 `lifespan` 并自动刷盘） |
-| **开箱兼容（ASGI 3.0）** | **Litestar**、**Quart**、**Django（ASGI）**、**BlackSheep**、**Sanic（ASGI 模式）** | 外层直接包裹 `AccessLogMiddleware` |
-| **暂未内置** | Flask、Django（WSGI）、Bottle、Falcon、`aiohttp.web`、Tornado、Robyn | WSGI 或非标准 ASGI 框架需单独适配器 |
+| 状态 | 框架 | API | 说明 |
+|---|---|---|---|
+| **内置封装（ASGI）** | **FastAPI**、**Starlette** | `instrument_fastapi()` / `instrument_starlette()` | 纯 ASGI 3.0；保留原 `lifespan` 并自动刷盘 |
+| **开箱兼容（ASGI 3.0）** | **Litestar**、**Quart**、**Django（ASGI）**、**BlackSheep**、**Sanic（ASGI 模式）** | `ASGIAccessLogMiddleware` / `instrument_app()` | 外层直接包裹 `ASGIAccessLogMiddleware` |
+| **内置封装（WSGI）** | **Flask**、**Django（WSGI）**、**Falcon**、**Bottle**、任意 PEP 3333 应用 | `instrument_flask()` / `instrument_wsgi()` / `WSGIAccessLogMiddleware` | 透传 `wsgi.input` tap（含 `read`/`readinto`）与兼容 `close()` 的响应包装 |
+| **内置封装（`aiohttp.web`）** | **`aiohttp.web`** | `instrument_aiohttp_web()` / `create_aiohttp_web_middleware()` | 支持规范路由模板；自动跳过 `StreamResponse` / `FileResponse` / `WebSocketResponse` 响应体 |
+| **内置封装（Tornado）** | **Tornado** | `instrument_tornado()` / `TornadoAuditMixin` | 自动静音默认 `log_function`；捕获 `write()`/`finish()` 分块与 `write_error` 堆栈 |
+| **内置封装（Sanic）** | **Sanic**（原生模式） | `instrument_sanic()` | 原生 request/response 中间件 + `after_server_stop` 刷盘；跳过 `ResponseStream` |
 
-### Web / ASGI 服务器
+> 说明：非 ASGI 适配器的默认 `logger_name`（`wsgi.access`、`aiohttp_web.access`、`tornado_web.access`、`sanic_web.access`）刻意与框架自带的 stdlib 访问日志（`werkzeug`、`aiohttp.access`、`tornado.access`、`sanic.access`）区分开，确保 `fast_logd.configure(filters=...)` 仅抑制原生重复日志而不会误滤结构化审计事件。
 
-- **开箱支持**：**Uvicorn**、**Granian**、**Hypercorn**、**Gunicorn + `UvicornWorker`**（`fast-logd` 自动兼容 Linux `fork()` 重连）、**Daphne**。
+### Web / ASGI / WSGI 服务器
 
-### HTTP 客户端（出站，共 7 个）
+- **开箱支持**：**Uvicorn**、**Granian**、**Hypercorn**、**Gunicorn**（`UvicornWorker` / sync / gthread；`fast-logd` 自动兼容 Linux `fork()` 重连）、**Daphne**、**Waitress**、**uWSGI**、**`aiohttp.web`**、**Tornado `HTTPServer`**、**Sanic Server**。
+
+### HTTP 客户端（出站，共 11 个）
 
 | 库 | 同步 / 异步 | 全局启用 API | 显式实例 API | 关键特性 |
 |---|---|---|---|---|
 | **`httpx`** | 同步 & 异步 | `instrument_httpx()` | `AuditTransport` / `AsyncAuditTransport` | 透传兼容 `client.stream()`；自动抑制原生 `"httpx"` INFO 日志 |
 | **`httpx2`** | 同步 & 异步 | `instrument_httpx2()` | `AuditHttpx2Transport` / `AsyncAuditHttpx2Transport` | 透传兼容 `client.stream()`；自动抑制原生 `"httpx2"` INFO 日志 |
-| **`requests`** | 同步 | `instrument_requests()` | `AuditSession` / `AuditHTTPAdapter` | 保护 `stream=True` 与文件上传；与 `urllib3` 自动去重 |
+| **`requests`** | 同步 | `instrument_requests()` | `AuditSession` / `AuditHTTPAdapter` | 保护 `stream=True` 与上传；自动去重底层 `urllib3` 与 `http.client` |
 | **`niquests`** | 同步 & 异步 | `instrument_niquests()` | `AuditNiquestsSession` / `AsyncAuditNiquestsSession` | 支持 HTTP/2 & HTTP/3（`urllib3-future`）；保护 `stream=True` / `AsyncResponse` |
 | **`aiohttp`** | 异步 | `instrument_aiohttp()` | `create_aiohttp_trace_config()` | 基于 `TraceConfig`；全局模式对之后新建的 `ClientSession` 生效 |
-| **`urllib3`** | 同步 | `instrument_urllib3()` | `AuditPoolManager` | 覆盖 `urllib3.request`、`PoolManager`、`ProxyManager` 与连接池；重定向单条去重 |
-| **`urllib.request`** | 同步（标准库） | `instrument_urllib()` | — | 覆盖 `urlopen()` 与 `build_opener()`；跳过非 HTTP 协议；捕获 `HTTPError` 状态码 |
+| **`urllib3`** | 同步 | `instrument_urllib3()` | `AuditPoolManager` | 覆盖 `urllib3.request`、`PoolManager`、`ProxyManager`、连接池；自动去重底层 `http.client` |
+| **`urllib.request`** | 同步（标准库） | `instrument_urllib()` | — | 覆盖 `urlopen()` 与 `build_opener()`；自动去重底层 `http.client` |
+| **`http.client`** | 同步（标准库） | `instrument_http_client()` | — | 覆盖 `HTTPConnection` / `HTTPSConnection`；在 `requests`/`urllib3`/`urllib.request` 内自动抑制去重 |
+| **`curl_cffi`** | 同步 & 异步 | `instrument_curl_cffi()` | `AuditCurlCffiSession` / `AsyncAuditCurlCffiSession` | 保护 `stream=True` 与 `content_callback`；内置 ContextVar 防重复审计 |
+| **`tornado.httpclient`** | 同步 & 异步 | `instrument_tornado_client()` | — | 覆盖 `HTTPClient` 与 `AsyncHTTPClient`；同步调用内部异步去重；支持 `HTTPClientError` 与 `raise_error=False` |
+| **`pycurl`** | 同步 | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | 代理 C 扩展类型 `pycurl.Curl`；兼容 `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`；`CurlMulti` 请使用 `.raw_curl` |
 
-> 源码目录结构：`src/fast_logd_asgi/server/`（入站 ASGI）与 `src/fast_logd_asgi/client/`（出站 HTTP 客户端），全部公开 API 均在顶层 `fast_logd_asgi` 统一导出。
+> 源码目录结构：`src/fast_logd_asgi/server/`（入站服务端适配器）与 `src/fast_logd_asgi/client/`（出站 HTTP 客户端），全部公开 API 均在顶层 `fast_logd_asgi` 统一导出。
 
 ---
 
@@ -274,20 +283,49 @@ pm = AuditPoolManager(audit_kwargs={"log_request_body": True, "log_response_body
 resp = pm.request("POST", "https://api.example.com/pay", json={"token": "abc"})
 ```
 
-### `httpx2`、`niquests` 与标准库 `urllib.request`
+### `httpx2`、`niquests`、`curl_cffi`、`tornado.httpclient`、`pycurl`、`urllib.request` 与 `http.client`
 
 ```python
-import httpx2, niquests, urllib.request
 from fast_logd_asgi import (
     AuditHttpx2Transport, AsyncAuditHttpx2Transport, instrument_httpx2,
     AuditNiquestsSession, AsyncAuditNiquestsSession, instrument_niquests,
-    instrument_urllib,
+    AuditCurlCffiSession, AsyncAuditCurlCffiSession, instrument_curl_cffi,
+    instrument_tornado_client,
+    AuditCurl, create_audit_curl, instrument_pycurl,
+    instrument_urllib, instrument_http_client,
 )
 
 # 全局启用（也可直接用 `instrument_http_clients()` 一键启用全部已安装客户端）
-instrument_httpx2(log_request_body=True, log_response_body=True)    # 自动抑制原生 "httpx2" INFO 日志
-instrument_niquests(log_request_body=True, log_response_body=True)  # 覆盖同步 Session 与异步 AsyncSession
-instrument_urllib(log_request_body=True, log_response_body=True)    # 覆盖 urlopen() 与 build_opener()
+instrument_httpx2(log_request_body=True, log_response_body=True)          # 自动抑制原生 "httpx2" INFO 日志
+instrument_niquests(log_request_body=True, log_response_body=True)        # 覆盖同步 Session 与异步 AsyncSession
+instrument_curl_cffi(log_request_body=True, log_response_body=True)       # 覆盖同步 Session 与异步 AsyncSession
+instrument_tornado_client(log_request_body=True, log_response_body=True)  # 覆盖 HTTPClient 与 AsyncHTTPClient
+instrument_pycurl(log_request_body=True, log_response_body=True)          # 将 pycurl.Curl 替换为 AuditCurl
+instrument_urllib(log_request_body=True, log_response_body=True)          # 覆盖 urlopen() 与 build_opener()
+instrument_http_client(log_request_body=True, log_response_body=True)     # 覆盖 HTTP(S)Connection（自动去重）
+```
+
+---
+
+## 其他 Web 框架接入（WSGI / Flask / `aiohttp.web` / Tornado / Sanic）
+
+```python
+from fast_logd_asgi import (
+    instrument_wsgi,
+    instrument_flask,
+    instrument_aiohttp_web,
+    instrument_tornado,
+    instrument_sanic,
+)
+
+# Flask 或任意 PEP 3333 WSGI 应用（Django WSGI / Falcon / Bottle）
+instrument_flask(flask_app, file="logs/flask.log", log_body=True, log_response_body=True)
+application = instrument_wsgi(raw_wsgi_app, file="logs/wsgi.log", log_body=True)
+
+# aiohttp.web / Tornado / Sanic 原生模式
+instrument_aiohttp_web(aio_app, file="logs/aio.log", log_body=True, log_response_body=True)
+instrument_tornado(tornado_app, file="logs/tornado.log", log_body=True, log_response_body=True)
+instrument_sanic(sanic_app, file="logs/sanic.log", log_body=True, log_response_body=True)
 ```
 
 ---
@@ -298,7 +336,7 @@ instrument_urllib(log_request_body=True, log_response_body=True)    # 覆盖 url
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from fast_logd_asgi import AccessLogMiddleware, instrument_starlette
+from fast_logd_asgi import ASGIAccessLogMiddleware, instrument_starlette
 
 async def get_user(request):
     return JSONResponse({"id": request.path_params["user_id"]})
@@ -335,7 +373,7 @@ instrument_starlette(
 
 ## 核心参数说明
 
-### 入站中间件（`AccessLogMiddleware` / `instrument_fastapi` / `instrument_starlette`）
+### 入站中间件（`ASGIAccessLogMiddleware` / `instrument_fastapi` / `instrument_starlette`）
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|

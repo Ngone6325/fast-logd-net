@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from .._common import (
     BODYLESS_METHODS,
+    SUPPRESS_HTTP_CLIENT_AUDIT,
     BoundedBodyBuffer,
     capture_bytes_payload,
     headers_to_raw_pairs,
@@ -217,6 +218,7 @@ def instrument_urllib(
             )
 
             token = _IN_URLLIB_AUDIT.set(True)
+            http_sup_tok = SUPPRESS_HTTP_CLIENT_AUDIT.set(True)
             start = time.perf_counter()
             try:
                 if timeout is None:
@@ -257,6 +259,7 @@ def instrument_urllib(
                 )
                 raise
             finally:
+                SUPPRESS_HTTP_CLIENT_AUDIT.reset(http_sup_tok)
                 _IN_URLLIB_AUDIT.reset(token)
 
             status_code = int(getattr(response, "status", 200) or 200)

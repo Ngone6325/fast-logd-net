@@ -6,10 +6,14 @@ from typing import Any, Optional
 
 from .aiohttp import instrument_aiohttp, uninstrument_aiohttp
 from .config import OutboundAuditConfig
+from .curl_cffi import instrument_curl_cffi, uninstrument_curl_cffi
+from .http_client import instrument_http_client, uninstrument_http_client
 from .httpx import instrument_httpx, uninstrument_httpx
 from .httpx2 import instrument_httpx2, uninstrument_httpx2
 from .niquests import instrument_niquests, uninstrument_niquests
+from .pycurl import instrument_pycurl, uninstrument_pycurl
 from .requests import instrument_requests, uninstrument_requests
+from .tornado import instrument_tornado_client, uninstrument_tornado_client
 from .urllib import instrument_urllib, uninstrument_urllib
 from .urllib3 import instrument_urllib3, uninstrument_urllib3
 
@@ -23,14 +27,18 @@ def instrument_http_clients(
     aiohttp: bool = True,
     urllib3: bool = True,
     urllib: bool = True,
+    http_client: bool = True,
+    curl_cffi: bool = True,
+    tornado: bool = True,
+    pycurl: bool = True,
     config: Optional[OutboundAuditConfig] = None,
     **kwargs: Any,
 ) -> list[str]:
     """Instrument all enabled and installed outbound HTTP client libraries in one call.
 
     Libraries that are not installed in the current environment are skipped cleanly.
-    Returns the list of instrumented library names
-    (e.g. `["httpx", "httpx2", "requests", "niquests", "aiohttp", "urllib3", "urllib.request"]`).
+    Higher-level libraries (`requests`, `urllib3`, `urllib.request`) automatically suppress
+    duplicate entries from lower layers (`urllib3`, `http.client`).
     """
     cfg = OutboundAuditConfig.coerce(config, **kwargs)
     enabled: list[str] = []
@@ -81,6 +89,31 @@ def instrument_http_clients(
         instrument_urllib(config=cfg)
         enabled.append("urllib.request")
 
+    if http_client:
+        instrument_http_client(config=cfg)
+        enabled.append("http.client")
+
+    if curl_cffi:
+        try:
+            instrument_curl_cffi(config=cfg)
+            enabled.append("curl_cffi")
+        except ImportError:
+            pass
+
+    if tornado:
+        try:
+            instrument_tornado_client(config=cfg)
+            enabled.append("tornado.httpclient")
+        except ImportError:
+            pass
+
+    if pycurl:
+        try:
+            instrument_pycurl(config=cfg)
+            enabled.append("pycurl")
+        except ImportError:
+            pass
+
     return enabled
 
 
@@ -93,3 +126,7 @@ def uninstrument_http_clients() -> None:
     uninstrument_aiohttp()
     uninstrument_urllib3()
     uninstrument_urllib()
+    uninstrument_http_client()
+    uninstrument_curl_cffi()
+    uninstrument_tornado_client()
+    uninstrument_pycurl()

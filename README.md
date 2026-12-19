@@ -4,9 +4,9 @@
 
 High-performance **inbound ASGI & outbound HTTP audit logging** for Python — powered by **[fast-logd](https://github.com/Ngone6325/fast-logd)**'s Rust off-GIL background thread:
 
-- **Inbound (ASGI 3.0)**: Zero-double-read access & bidirectional audit middleware for **FastAPI, Starlette, Litestar**, and any ASGI 3.0 app.
-- **Outbound (HTTP Clients)**: Both one-line global instrumentation and explicit per-client adapters for **`httpx` (sync & async), `httpx2` (sync & async), `requests`, `niquests` (sync & async), `aiohttp`, `urllib3`, and stdlib `urllib.request`**.
-- **End-to-End Trace Propagation**: Extracts/generates `X-Request-ID` on inbound requests → binds `fast_logd.TRACE_ID` for business `logging` → automatically injects `X-Request-ID` into outgoing `httpx` / `httpx2` / `requests` / `niquests` / `aiohttp` / `urllib3` / `urllib.request` calls.
+- **Inbound (Web Frameworks)**: Zero-double-read access & bidirectional audit middleware for **FastAPI, Starlette, Litestar**, any ASGI 3.0 app, **PEP 3333 WSGI (Flask, Django WSGI, Falcon, Bottle)**, **`aiohttp.web`**, **Tornado**, and native **Sanic**.
+- **Outbound (11 HTTP Clients)**: Both one-line global instrumentation and explicit per-client adapters for **`httpx` (sync & async), `httpx2` (sync & async), `requests`, `niquests` (sync & async), `aiohttp`, `urllib3`, stdlib `urllib.request`, stdlib `http.client`, `curl_cffi` (sync & async), `tornado.httpclient` (sync & async), and `pycurl`**.
+- **End-to-End Trace Propagation**: Extracts/generates `X-Request-ID` on inbound requests → binds `fast_logd.TRACE_ID` for business `logging` → automatically injects `X-Request-ID` into outgoing calls across all 11 supported HTTP clients.
 
 ---
 
@@ -26,29 +26,38 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 
 ### Web Frameworks (Inbound)
 
-| Status | Frameworks | Notes |
-|---|---|---|
-| **Built-in helper** | **FastAPI**, **Starlette** | `instrument_fastapi()` / `instrument_starlette()` (lifespan-preserving flush) |
-| **Compatible (ASGI 3.0)** | **Litestar**, **Quart**, **Django (ASGI)**, **BlackSheep**, **Sanic (ASGI mode)** | Wrap app directly with `AccessLogMiddleware` |
-| **Not yet built-in** | Flask, Django (WSGI), Bottle, Falcon, `aiohttp.web`, Tornado, Robyn | WSGI / non-ASGI stacks require a separate adapter |
+| Status | Frameworks | API | Notes |
+|---|---|---|---|
+| **Built-in (ASGI)** | **FastAPI**, **Starlette** | `instrument_fastapi()` / `instrument_starlette()` | Pure ASGI 3.0; lifespan-preserving flush |
+| **Compatible (ASGI 3.0)** | **Litestar**, **Quart**, **Django (ASGI)**, **BlackSheep**, **Sanic (ASGI mode)** | `ASGIAccessLogMiddleware` / `instrument_app()` | Wrap app directly with `ASGIAccessLogMiddleware` |
+| **Built-in (WSGI)** | **Flask**, **Django (WSGI)**, **Falcon**, **Bottle**, any PEP 3333 app | `instrument_flask()` / `instrument_wsgi()` / `WSGIAccessLogMiddleware` | Pass-through `wsgi.input` tap (`read`/`readinto`) + `close()`-safe response wrapper |
+| **Built-in (`aiohttp.web`)** | **`aiohttp.web`** | `instrument_aiohttp_web()` / `create_aiohttp_web_middleware()` | Route canonical templates; skips `StreamResponse`/`FileResponse`/`WebSocketResponse` bodies |
+| **Built-in (Tornado)** | **Tornado** | `instrument_tornado()` / `TornadoAuditMixin` | Silences default `log_function`; captures `write()`/`finish()` chunks & `write_error` tracebacks |
+| **Built-in (Sanic)** | **Sanic** (native mode) | `instrument_sanic()` | Native request/response middleware + `after_server_stop` flush; skips `ResponseStream` |
 
-### Web / ASGI Servers
+> Note: Non-ASGI helpers default to `logger_name`s (`wsgi.access`, `aiohttp_web.access`, `tornado_web.access`, `sanic_web.access`) distinct from the frameworks' raw stdlib access loggers (`werkzeug`, `aiohttp.access`, `tornado.access`, `sanic.access`) so `fast_logd.configure(filters=...)` suppresses duplicate raw logs without dropping structured audit events.
 
-- **Out of the box**: **Uvicorn**, **Granian**, **Hypercorn**, **Gunicorn + `UvicornWorker`** (`fast-logd` auto-recovers after Linux `fork()`), **Daphne**.
+### Web / ASGI / WSGI Servers
 
-### HTTP Clients (Outbound — 7 Libraries)
+- **Out of the box**: **Uvicorn**, **Granian**, **Hypercorn**, **Gunicorn** (`UvicornWorker`, sync, gthread; `fast-logd` auto-recovers after Linux `fork()`), **Daphne**, **Waitress**, **uWSGI**, **`aiohttp.web`**, **Tornado `HTTPServer`**, **Sanic Server**.
+
+### HTTP Clients (Outbound — 11 Libraries)
 
 | Library | Sync / Async | Global API | Explicit Wrapper | Key Notes |
 |---|---|---|---|---|
 | **`httpx`** | Sync & Async | `instrument_httpx()` | `AuditTransport` / `AsyncAuditTransport` | Pass-through `client.stream()`; suppresses raw `"httpx"` INFO logger |
 | **`httpx2`** | Sync & Async | `instrument_httpx2()` | `AuditHttpx2Transport` / `AsyncAuditHttpx2Transport` | Pass-through `client.stream()`; suppresses raw `"httpx2"` INFO logger |
-| **`requests`** | Sync | `instrument_requests()` | `AuditSession` / `AuditHTTPAdapter` | Safe `stream=True` & file uploads; deduplicates inner `urllib3` calls |
+| **`requests`** | Sync | `instrument_requests()` | `AuditSession` / `AuditHTTPAdapter` | Safe `stream=True` & uploads; deduplicates inner `urllib3` & `http.client` |
 | **`niquests`** | Sync & Async | `instrument_niquests()` | `AuditNiquestsSession` / `AsyncAuditNiquestsSession` | HTTP/2 & HTTP/3 (`urllib3-future`); safe `stream=True` / `AsyncResponse` |
 | **`aiohttp`** | Async | `instrument_aiohttp()` | `create_aiohttp_trace_config()` | Uses `TraceConfig`; global mode applies to newly created `ClientSession` |
-| **`urllib3`** | Sync | `instrument_urllib3()` | `AuditPoolManager` | Covers `urllib3.request`, `PoolManager`, `ProxyManager`, and connection pools; single-row redirects |
-| **`urllib.request`** | Sync (stdlib) | `instrument_urllib()` | — | Covers `urlopen()` & `build_opener()`; skips non-HTTP schemes; captures `HTTPError` status |
+| **`urllib3`** | Sync | `instrument_urllib3()` | `AuditPoolManager` | Covers `urllib3.request`, `PoolManager`, `ProxyManager`, pools; deduplicates inner `http.client` |
+| **`urllib.request`** | Sync (stdlib) | `instrument_urllib()` | — | Covers `urlopen()` & `build_opener()`; deduplicates inner `http.client` |
+| **`http.client`** | Sync (stdlib) | `instrument_http_client()` | — | Covers `HTTPConnection` & `HTTPSConnection`; auto-suppressed under `requests`/`urllib3`/`urllib.request` |
+| **`curl_cffi`** | Sync & Async | `instrument_curl_cffi()` | `AuditCurlCffiSession` / `AsyncAuditCurlCffiSession` | Safe `stream=True` / `content_callback`; ContextVar double-audit guard |
+| **`tornado.httpclient`** | Sync & Async | `instrument_tornado_client()` | — | Covers `HTTPClient` & `AsyncHTTPClient`; deduplicates sync→async call; handles `HTTPClientError` & `raise_error=False` |
+| **`pycurl`** | Sync | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | Proxies C type `pycurl.Curl`; tracks `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`; use `.raw_curl` for `CurlMulti` |
 
-> Package layout: `src/fast_logd_asgi/server/` (inbound ASGI) and `src/fast_logd_asgi/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_asgi`.
+> Package layout: `src/fast_logd_asgi/server/` (inbound adapters) and `src/fast_logd_asgi/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_asgi`.
 
 ---
 
@@ -274,20 +283,49 @@ pm = AuditPoolManager(audit_kwargs={"log_request_body": True, "log_response_body
 resp = pm.request("POST", "https://api.example.com/pay", json={"token": "abc"})
 ```
 
-### `httpx2`, `niquests`, and stdlib `urllib.request`
+### `httpx2`, `niquests`, `curl_cffi`, `tornado.httpclient`, `pycurl`, `urllib.request`, and `http.client`
 
 ```python
-import httpx2, niquests, urllib.request
 from fast_logd_asgi import (
     AuditHttpx2Transport, AsyncAuditHttpx2Transport, instrument_httpx2,
     AuditNiquestsSession, AsyncAuditNiquestsSession, instrument_niquests,
-    instrument_urllib,
+    AuditCurlCffiSession, AsyncAuditCurlCffiSession, instrument_curl_cffi,
+    instrument_tornado_client,
+    AuditCurl, create_audit_curl, instrument_pycurl,
+    instrument_urllib, instrument_http_client,
 )
 
-# Global instrumentation (or use `instrument_http_clients()` to enable all installed clients at once)
-instrument_httpx2(log_request_body=True, log_response_body=True)    # Suppresses raw "httpx2" INFO logger
-instrument_niquests(log_request_body=True, log_response_body=True)  # Sync Session & async AsyncSession
-instrument_urllib(log_request_body=True, log_response_body=True)    # stdlib urlopen & build_opener()
+# Global instrumentation (or call `instrument_http_clients()` to enable all installed clients at once)
+instrument_httpx2(log_request_body=True, log_response_body=True)          # Suppresses raw "httpx2" INFO logger
+instrument_niquests(log_request_body=True, log_response_body=True)        # Sync Session & async AsyncSession
+instrument_curl_cffi(log_request_body=True, log_response_body=True)       # Sync Session & async AsyncSession
+instrument_tornado_client(log_request_body=True, log_response_body=True)  # Sync HTTPClient & async AsyncHTTPClient
+instrument_pycurl(log_request_body=True, log_response_body=True)          # Replaces pycurl.Curl with AuditCurl
+instrument_urllib(log_request_body=True, log_response_body=True)          # stdlib urlopen & build_opener()
+instrument_http_client(log_request_body=True, log_response_body=True)     # stdlib HTTP(S)Connection (deduped)
+```
+
+---
+
+## Other Server Frameworks (WSGI / Flask / `aiohttp.web` / Tornado / Sanic)
+
+```python
+from fast_logd_asgi import (
+    instrument_wsgi,
+    instrument_flask,
+    instrument_aiohttp_web,
+    instrument_tornado,
+    instrument_sanic,
+)
+
+# Flask / raw PEP 3333 WSGI (Django WSGI, Falcon, Bottle)
+instrument_flask(flask_app, file="logs/flask.log", log_body=True, log_response_body=True)
+application = instrument_wsgi(raw_wsgi_app, file="logs/wsgi.log", log_body=True)
+
+# aiohttp.web / Tornado / native Sanic
+instrument_aiohttp_web(aio_app, file="logs/aio.log", log_body=True, log_response_body=True)
+instrument_tornado(tornado_app, file="logs/tornado.log", log_body=True, log_response_body=True)
+instrument_sanic(sanic_app, file="logs/sanic.log", log_body=True, log_response_body=True)
 ```
 
 ---
@@ -298,7 +336,7 @@ instrument_urllib(log_request_body=True, log_response_body=True)    # stdlib url
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from fast_logd_asgi import AccessLogMiddleware, instrument_starlette
+from fast_logd_asgi import ASGIAccessLogMiddleware, instrument_starlette
 
 async def get_user(request):
     return JSONResponse({"id": request.path_params["user_id"]})
@@ -335,7 +373,7 @@ instrument_starlette(
 
 ## Configuration Reference
 
-### Inbound (`AccessLogMiddleware` / `instrument_fastapi` / `instrument_starlette`)
+### Inbound (`ASGIAccessLogMiddleware` / `instrument_fastapi` / `instrument_starlette`)
 
 | Parameter | Default | Description |
 |---|---|---|

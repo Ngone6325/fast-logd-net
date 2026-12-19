@@ -1,4 +1,4 @@
-"""One-line ASGI, Starlette, and FastAPI instrumentation helpers for `fast-logd` + `AccessLogMiddleware`."""
+"""One-line ASGI, Starlette, and FastAPI instrumentation helpers for `fast-logd` + `ASGIAccessLogMiddleware`."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .middleware import (
     DEFAULT_BODY_CONTENT_TYPES,
     DEFAULT_REDACT_KEYS,
     DEFAULT_TRACE_ID_HEADERS,
-    AccessLogMiddleware,
+    ASGIAccessLogMiddleware,
 )
 
 DEFAULT_STARLETTE_EXCLUDE_PATHS: tuple[str, ...] = ("/health", "/metrics")
@@ -49,7 +49,7 @@ def instrument_app(
     filters: Optional[Sequence[str]] = ("uvicorn.access",),
     flush_timeout_ms: int = 2000,
     auto_close_on_shutdown: bool = True,
-    # AccessLogMiddleware parameters
+    # ASGIAccessLogMiddleware parameters
     client: Optional[fast_logd.LogClient] = None,
     logger_name: str = "asgi.access",
     trace_id_var: Optional[ContextVar[str]] = None,
@@ -72,7 +72,7 @@ def instrument_app(
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
 ) -> fast_logd.LogClient:
-    """Attach `AccessLogMiddleware` and graceful `fast-logd` shutdown hooks to a Starlette/FastAPI app.
+    """Attach `ASGIAccessLogMiddleware` and graceful `fast-logd` shutdown hooks to a Starlette/FastAPI app.
 
     If `fast_logd.configure()` has not been called yet (or `configure_logging=True`), this helper
     automatically configures `fast-logd` using the supplied sink options and wraps the app's
@@ -118,7 +118,7 @@ def instrument_app(
         raise RuntimeError("No active fast_logd client available")
 
     app.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         client=client,
         logger_name=logger_name,
         trace_id_var=trace_id_var,

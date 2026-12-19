@@ -1,4 +1,4 @@
-"""Outbound HTTP client audit logging (httpx, httpx2, requests, niquests, aiohttp, urllib3, urllib.request)."""
+"""Outbound HTTP client audit logging (11 libraries)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,16 @@ from .aiohttp import (
     uninstrument_aiohttp,
 )
 from .config import OutboundAuditConfig
+from .curl_cffi import (
+    AsyncAuditCurlCffiSession,
+    AuditCurlCffiSession,
+    instrument_curl_cffi,
+    uninstrument_curl_cffi,
+)
+from .http_client import (
+    instrument_http_client,
+    uninstrument_http_client,
+)
 from .httpx import (
     AsyncAuditTransport,
     AuditTransport,
@@ -30,11 +40,21 @@ from .niquests import (
     instrument_niquests,
     uninstrument_niquests,
 )
+from .pycurl import (
+    AuditCurl,
+    create_audit_curl,
+    instrument_pycurl,
+    uninstrument_pycurl,
+)
 from .requests import (
     AuditHTTPAdapter,
     AuditSession,
     instrument_requests,
     uninstrument_requests,
+)
+from .tornado import (
+    instrument_tornado_client,
+    uninstrument_tornado_client,
 )
 from .urllib import (
     instrument_urllib,
@@ -72,6 +92,18 @@ __all__ = [
     "uninstrument_urllib3",
     "instrument_urllib",
     "uninstrument_urllib",
+    "instrument_http_client",
+    "uninstrument_http_client",
+    "AuditCurlCffiSession",
+    "AsyncAuditCurlCffiSession",
+    "instrument_curl_cffi",
+    "uninstrument_curl_cffi",
+    "instrument_tornado_client",
+    "uninstrument_tornado_client",
+    "AuditCurl",
+    "create_audit_curl",
+    "instrument_pycurl",
+    "uninstrument_pycurl",
     "instrument_http_clients",
     "uninstrument_http_clients",
 ]

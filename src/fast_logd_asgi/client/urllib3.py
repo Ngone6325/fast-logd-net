@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from .._common import (
     BODYLESS_METHODS,
+    SUPPRESS_HTTP_CLIENT_AUDIT,
     SUPPRESS_URLLIB3_AUDIT,
     capture_bytes_payload,
     headers_to_raw_pairs,
@@ -201,6 +202,7 @@ def _urlopen_with_audit(
     req_body, req_body_omitted = _capture_request_body(method, body, effective_req_headers, config)
 
     token = _IN_URLLIB3_AUDIT.set(True)
+    http_sup_tok = SUPPRESS_HTTP_CLIENT_AUDIT.set(True)
     start = time.perf_counter()
     try:
         response = call_fn(method, url, *mutable_args, **kwargs)
@@ -220,6 +222,7 @@ def _urlopen_with_audit(
         )
         raise
     finally:
+        SUPPRESS_HTTP_CLIENT_AUDIT.reset(http_sup_tok)
         _IN_URLLIB3_AUDIT.reset(token)
 
     duration_ms = (time.perf_counter() - start) * 1000.0

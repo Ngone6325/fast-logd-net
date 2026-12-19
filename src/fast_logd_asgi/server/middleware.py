@@ -39,7 +39,7 @@ Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 
-class AccessLogMiddleware:
+class ASGIAccessLogMiddleware:
     """Pure ASGI 3.0 access & audit logging middleware backed by `fast-logd` off-GIL workers."""
 
     def __init__(

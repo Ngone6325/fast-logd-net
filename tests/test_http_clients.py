@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 
 import fast_logd
 from fast_logd_asgi import (
-    AccessLogMiddleware,
+    ASGIAccessLogMiddleware,
     AsyncAuditHttpx2Transport,
     AsyncAuditNiquestsSession,
     AsyncAuditTransport,
@@ -919,7 +919,7 @@ def test_end_to_end_inbound_fastapi_to_all_outbound_clients_trace_propagation(
         log_response_body=True,
         redact_sensitive=True,
     )
-    assert set(enabled) == {
+    assert {
         "httpx",
         "httpx2",
         "requests",
@@ -927,11 +927,12 @@ def test_end_to_end_inbound_fastapi_to_all_outbound_clients_trace_propagation(
         "aiohttp",
         "urllib3",
         "urllib.request",
-    }
+        "http.client",
+    }.issubset(set(enabled))
 
     app = FastAPI()
     app.add_middleware(
-        AccessLogMiddleware,
+        ASGIAccessLogMiddleware,
         log_body=True,
         log_response_body=True,
         redact_sensitive=True,
@@ -1001,24 +1002,27 @@ def test_end_to_end_inbound_fastapi_to_all_outbound_clients_trace_propagation(
         exclude_hosts=("testserver",),
     )
 
-    with TestClient(app) as tc:
-        resp = tc.post(
-            "/checkout",
-            headers={"X-Request-ID": "e2e-trace-777"},
-            json={"item": "book", "password": "in-p"},
-        )
-        assert resp.status_code == 200
-        body = resp.json()
-        for key in (
-            "httpx_trace",
-            "httpx2_trace",
-            "requests_trace",
-            "niquests_trace",
-            "aiohttp_trace",
-            "urllib3_trace",
-            "urllib_trace",
-        ):
-            assert body[key] == "e2e-trace-777", key
+    try:
+        with TestClient(app) as tc:
+            resp = tc.post(
+                "/checkout",
+                headers={"X-Request-ID": "e2e-trace-777"},
+                json={"item": "book", "password": "in-p"},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            for key in (
+                "httpx_trace",
+                "httpx2_trace",
+                "requests_trace",
+                "niquests_trace",
+                "aiohttp_trace",
+                "urllib3_trace",
+                "urllib_trace",
+            ):
+                assert body[key] == "e2e-trace-777", key
+    finally:
+        uninstrument_http_clients()
 
     assert fast_logd.flush(3000)
 

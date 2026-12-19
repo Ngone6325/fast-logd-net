@@ -45,6 +45,12 @@ SUPPRESS_URLLIB3_AUDIT: ContextVar[bool] = ContextVar(
     "fast_logd_suppress_urllib3_audit", default=False
 )
 
+# Set while a higher-level client built on stdlib `http.client` (`requests`, `urllib3`, `urllib.request`)
+# is actively auditing a call so `instrument_http_client()` does not emit duplicate rows.
+SUPPRESS_HTTP_CLIENT_AUDIT: ContextVar[bool] = ContextVar(
+    "fast_logd_suppress_http_client_audit", default=False
+)
+
 
 def normalize_header_selector(
     setting: Union[bool, Iterable[str]],

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "fast-logd-asgi"
 version = "0.4.1"
-description = "Inbound ASGI (FastAPI/Starlette) & outbound HTTP (httpx/httpx2/requests/niquests/aiohttp/urllib3/urllib) audit logging powered by fast-logd off-GIL redaction"
+description = "Inbound web (ASGI/WSGI/aiohttp.web/Tornado/Sanic) & outbound HTTP (11 clients) audit logging powered by fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10,<3.16"
@@ -13,12 +13,18 @@ keywords = [
     "fastapi",
     "starlette",
     "asgi",
+    "wsgi",
+    "flask",
+    "tornado",
+    "sanic",
     "httpx",
     "httpx2",
     "requests",
     "niquests",
     "aiohttp",
     "urllib3",
+    "curl-cffi",
+    "pycurl",
     "http-client",
     "logging",
     "audit-log",
@@ -53,6 +59,18 @@ dependencies = [
 fastapi = [
     "fastapi>=0.110",
 ]
+flask = [
+    "flask>=2.3",
+]
+aiohttp-web = [
+    "aiohttp>=3.9",
+]
+tornado = [
+    "tornado>=6.2",
+]
+sanic = [
+    "sanic>=23.6",
+]
 httpx = [
     "httpx>=0.25",
 ]
@@ -71,8 +89,16 @@ aiohttp = [
 urllib3 = [
     "urllib3>=1.26",
 ]
+curl-cffi = [
+    "curl-cffi>=0.7",
+]
+pycurl = [
+    "pycurl>=7.45",
+]
 all = [
     "fastapi>=0.110",
+    "flask>=2.3",
+    "tornado>=6.2",
     "httpx>=0.25",
     "httpx2>=2.0",
     "requests>=2.28",

@@ -1,7 +1,11 @@
-"""Inbound ASGI / Starlette / FastAPI access & bidirectional audit logging."""
+"""Inbound ASGI, WSGI, aiohttp.web, Tornado, and Sanic access & bidirectional audit logging."""
 
 from __future__ import annotations
 
+from .aiohttp_web import (
+    create_aiohttp_web_middleware,
+    instrument_aiohttp_web,
+)
 from .app import (
     DEFAULT_FASTAPI_EXCLUDE_PATHS,
     DEFAULT_STARLETTE_EXCLUDE_PATHS,
@@ -9,13 +13,31 @@ from .app import (
     instrument_fastapi,
     instrument_starlette,
 )
-from .middleware import AccessLogMiddleware
+from .middleware import ASGIAccessLogMiddleware
+from .sanic import instrument_sanic
+from .tornado import (
+    TornadoAuditMixin,
+    instrument_tornado,
+)
+from .wsgi import (
+    WSGIAccessLogMiddleware,
+    instrument_flask,
+    instrument_wsgi,
+)
 
 __all__ = [
-    "AccessLogMiddleware",
+    "ASGIAccessLogMiddleware",
     "DEFAULT_FASTAPI_EXCLUDE_PATHS",
     "DEFAULT_STARLETTE_EXCLUDE_PATHS",
     "instrument_app",
     "instrument_fastapi",
     "instrument_starlette",
+    "WSGIAccessLogMiddleware",
+    "instrument_wsgi",
+    "instrument_flask",
+    "create_aiohttp_web_middleware",
+    "instrument_aiohttp_web",
+    "TornadoAuditMixin",
+    "instrument_tornado",
+    "instrument_sanic",
 ]
