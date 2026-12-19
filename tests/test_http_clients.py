@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import fast_logd
-from fast_logd_asgi import (
+from fast_logd_net import (
     ASGIAccessLogMiddleware,
     AsyncAuditHttpx2Transport,
     AsyncAuditNiquestsSession,

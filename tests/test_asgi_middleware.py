@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 import fast_logd
-from fast_logd_asgi import ASGIAccessLogMiddleware, instrument_fastapi, instrument_starlette
+from fast_logd_net import ASGIAccessLogMiddleware, instrument_fastapi, instrument_starlette
 
 if TYPE_CHECKING:
     from conftest import DaemonHandle

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import fast_logd
-from fast_logd_asgi import (
+from fast_logd_net import (
     TornadoAuditMixin,
     WSGIAccessLogMiddleware,
     instrument_aiohttp_web,
@@ -21,7 +21,7 @@ from fast_logd_asgi import (
     instrument_tornado,
     instrument_wsgi,
 )
-from fast_logd_asgi.server._inbound import InboundAuditConfig
+from fast_logd_net.server._inbound import InboundAuditConfig
 
 if TYPE_CHECKING:
     from conftest import DaemonHandle

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 import pytest
 
 import fast_logd
-from fast_logd_asgi import (
+from fast_logd_net import (
     AsyncAuditCurlCffiSession,
     AuditCurl,
     AuditCurlCffiSession,

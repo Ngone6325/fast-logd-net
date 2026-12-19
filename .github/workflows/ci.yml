@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p /tmp/fast-logd-wheels
           gh release download --repo Ngone6325/fast-logd --pattern "*.whl" --dir /tmp/fast-logd-wheels
-      - name: Install fast-logd-asgi and test dependencies
+      - name: Install fast-logd-net and test dependencies
         shell: bash
         run: |
           python -m pip install --upgrade pip

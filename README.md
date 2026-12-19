@@ -1,4 +1,4 @@
-# fast-logd-asgi
+# fast-logd-net
 
 **English** | [简体中文](README_CN.md)
 
@@ -57,16 +57,16 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 | **`tornado.httpclient`** | Sync & Async | `instrument_tornado_client()` | — | Covers `HTTPClient` & `AsyncHTTPClient`; deduplicates sync→async call; handles `HTTPClientError` & `raise_error=False` |
 | **`pycurl`** | Sync | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | Proxies C type `pycurl.Curl`; tracks `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`; use `.raw_curl` for `CurlMulti` |
 
-> Package layout: `src/fast_logd_asgi/server/` (inbound adapters) and `src/fast_logd_asgi/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_asgi`.
+> Package layout: `src/fast_logd_net/server/` (inbound adapters) and `src/fast_logd_net/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_net`.
 
 ---
 
 ## Installation
 
 ```bash
-pip install fast-logd-asgi
+pip install fast-logd-net
 # or with uv
-uv pip install fast-logd-asgi
+uv pip install fast-logd-net
 ```
 
 Requires `fast-logd >= 0.8.1` (prebuilt wheels available on [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
@@ -121,7 +121,7 @@ fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
 import logging
 import httpx
 from fastapi import FastAPI
-from fast_logd_asgi import instrument_fastapi, instrument_http_clients
+from fast_logd_net import instrument_fastapi, instrument_http_clients
 
 logger = logging.getLogger("api.checkout")
 app = FastAPI()
@@ -206,7 +206,7 @@ Every supported client provides both **zero-code global patching** and **explici
 
 ```python
 import httpx
-from fast_logd_asgi import (
+from fast_logd_net import (
     AuditTransport,
     AsyncAuditTransport,
     instrument_httpx,
@@ -227,7 +227,7 @@ async_client = httpx.AsyncClient(
 
 ```python
 import requests
-from fast_logd_asgi import (
+from fast_logd_net import (
     AuditSession,
     AuditHTTPAdapter,
     instrument_requests,
@@ -249,7 +249,7 @@ sess2.mount("https://", AuditHTTPAdapter(log_response_body=True))
 
 ```python
 import aiohttp
-from fast_logd_asgi import (
+from fast_logd_net import (
     create_aiohttp_trace_config,
     instrument_aiohttp,
     uninstrument_aiohttp,
@@ -269,7 +269,7 @@ async with aiohttp.ClientSession(trace_configs=[tc]) as session:
 
 ```python
 import urllib3
-from fast_logd_asgi import (
+from fast_logd_net import (
     AuditPoolManager,
     instrument_urllib3,
     uninstrument_urllib3,
@@ -286,7 +286,7 @@ resp = pm.request("POST", "https://api.example.com/pay", json={"token": "abc"})
 ### `httpx2`, `niquests`, `curl_cffi`, `tornado.httpclient`, `pycurl`, `urllib.request`, and `http.client`
 
 ```python
-from fast_logd_asgi import (
+from fast_logd_net import (
     AuditHttpx2Transport, AsyncAuditHttpx2Transport, instrument_httpx2,
     AuditNiquestsSession, AsyncAuditNiquestsSession, instrument_niquests,
     AuditCurlCffiSession, AsyncAuditCurlCffiSession, instrument_curl_cffi,
@@ -310,7 +310,7 @@ instrument_http_client(log_request_body=True, log_response_body=True)     # stdl
 ## Other Server Frameworks (WSGI / Flask / `aiohttp.web` / Tornado / Sanic)
 
 ```python
-from fast_logd_asgi import (
+from fast_logd_net import (
     instrument_wsgi,
     instrument_flask,
     instrument_aiohttp_web,
@@ -336,7 +336,7 @@ instrument_sanic(sanic_app, file="logs/sanic.log", log_body=True, log_response_b
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from fast_logd_asgi import ASGIAccessLogMiddleware, instrument_starlette
+from fast_logd_net import ASGIAccessLogMiddleware, instrument_starlette
 
 async def get_user(request):
     return JSONResponse({"id": request.path_params["user_id"]})

@@ -1,4 +1,4 @@
-"""fast-logd-asgi: Inbound web server & outbound HTTP client audit logging powered by fast-logd."""
+"""fast-logd-net: Inbound web server & outbound HTTP client audit logging powered by fast-logd."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ from .client import (
     uninstrument_urllib3,
 )
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 __all__ = [
     "__version__",

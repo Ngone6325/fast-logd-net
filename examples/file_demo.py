@@ -30,10 +30,10 @@ import fast_logd
 import httpx
 from fastapi import FastAPI
 
-from fast_logd_asgi import instrument_fastapi, instrument_http_clients
+from fast_logd_net import instrument_fastapi, instrument_http_clients
 
 logger = logging.getLogger("demo.file")
-app = FastAPI(title="fast-logd-asgi file-logging demo")
+app = FastAPI(title="fast-logd-net file-logging demo")
 
 # 1. Inbound FastAPI: console + main log file + dedicated ERROR log file.
 #    Reads `FAST_LOGD_ADDR` automatically (supports `unix://`, `file:`, and TCP on fast-logd >= 0.5.0).

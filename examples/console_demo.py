@@ -12,10 +12,10 @@ import fast_logd
 import httpx
 from fastapi import FastAPI
 
-from fast_logd_asgi import instrument_fastapi, instrument_http_clients
+from fast_logd_net import instrument_fastapi, instrument_http_clients
 
 logger = logging.getLogger("demo.console")
-app = FastAPI(title="fast-logd-asgi console-only demo")
+app = FastAPI(title="fast-logd-net console-only demo")
 
 # 1. Inbound FastAPI: stdout only, zero log files and zero TCP connection to fast-logd.
 instrument_fastapi(

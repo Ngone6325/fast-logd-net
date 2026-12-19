@@ -3,8 +3,8 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "fast-logd-asgi"
-version = "0.4.1"
+name = "fast-logd-net"
+version = "0.5.0"
 description = "Inbound web (ASGI/WSGI/aiohttp.web/Tornado/Sanic) & outbound HTTP (11 clients) audit logging powered by fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -119,12 +119,12 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Ngone6325/fast-logd-asgi"
-Repository = "https://github.com/Ngone6325/fast-logd-asgi"
-Issues = "https://github.com/Ngone6325/fast-logd-asgi/issues"
+Homepage = "https://github.com/Ngone6325/fast-logd-net"
+Repository = "https://github.com/Ngone6325/fast-logd-net"
+Issues = "https://github.com/Ngone6325/fast-logd-net/issues"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/fast_logd_asgi"]
+packages = ["src/fast_logd_net"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

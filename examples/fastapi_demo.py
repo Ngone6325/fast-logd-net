@@ -1,4 +1,4 @@
-"""Full FastAPI example using `fast-logd-asgi`.
+"""Full FastAPI example using `fast-logd-net`.
 
 1. Start fast-logd daemon:
     fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
@@ -17,11 +17,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 import fast_logd
-from fast_logd_asgi import instrument_fastapi
+from fast_logd_net import instrument_fastapi
 
 logger = logging.getLogger("demo.api")
 
-app = FastAPI(title="fast-logd-asgi demo")
+app = FastAPI(title="fast-logd-net demo")
 
 instrument_fastapi(
     app,
