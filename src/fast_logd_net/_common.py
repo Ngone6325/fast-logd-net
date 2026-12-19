@@ -95,6 +95,19 @@ def headers_to_raw_pairs(headers: AnyMappingOrPairs) -> list[tuple[bytes, bytes]
     return out
 
 
+_HAS_REDACTOR = hasattr(fast_logd, "Redactor")
+
+
+def make_redactor(
+    redact_keys: Optional[list[str]],
+    mask: str,
+) -> Any:
+    """Build a cached Rust `fast_logd.Redactor` when available, else return `None`."""
+    if not _HAS_REDACTOR or not redact_keys:
+        return None
+    return fast_logd.Redactor(redact_keys, mask)
+
+
 def content_type_matches(
     content_type_raw: Union[bytes, str],
     allowed_bytes: tuple[bytes, ...],
@@ -102,24 +115,35 @@ def content_type_matches(
     """Return True if `content_type_raw` matches any configured allowed prefix/substring."""
     if not allowed_bytes:
         return True
-    raw_b = (
-        content_type_raw.lower()
-        if isinstance(content_type_raw, bytes)
-        else content_type_raw.encode("latin-1", errors="replace").lower()
-    )
-    return any(ct in raw_b for ct in allowed_bytes)
+    if not content_type_raw:
+        return False
+    if isinstance(content_type_raw, bytes):
+        if content_type_raw == b"application/json" and b"application/json" in allowed_bytes:
+            return True
+        raw_b = content_type_raw if content_type_raw.islower() else content_type_raw.lower()
+    else:
+        if content_type_raw == "application/json" and b"application/json" in allowed_bytes:
+            return True
+        raw_b = content_type_raw.encode("latin-1", errors="replace").lower()
+    for ct in allowed_bytes:
+        if ct in raw_b:
+            return True
+    return False
 
 
 def redact_url_fast(
     url: str,
     redact_keys: Optional[list[str]],
     mask: str,
+    redactor: Any = None,
 ) -> str:
     """Redact credentials & sensitive query parameters in `url` via Rust with an O(1) fast path."""
     if not url or not redact_keys:
         return url
     if "?" not in url and "@" not in url:
         return url
+    if redactor is not None:
+        return redactor.redact_url(url)
     return fast_logd.redact_url(url, redact_keys, mask)
 
 
@@ -127,10 +151,13 @@ def redact_query_fast(
     query: str,
     redact_keys: Optional[list[str]],
     mask: str,
+    redactor: Any = None,
 ) -> str:
     """Redact sensitive parameters in a bare query string (`k=v&...`) via Rust."""
     if not query or not redact_keys or "=" not in query:
         return query
+    if redactor is not None:
+        return redactor.redact_url(query)
     return fast_logd.redact_url(query, redact_keys, mask)
 
 

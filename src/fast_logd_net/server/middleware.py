@@ -27,6 +27,7 @@ from .._common import (
     DEFAULT_TRACE_ID_HEADERS,
     BoundedBodyBuffer,
     content_type_matches,
+    make_redactor,
     normalize_header_selector,
     redact_query_fast,
     select_raw_headers,
@@ -104,6 +105,7 @@ class ASGIAccessLogMiddleware:
             [k.lower() for k in redact_keys if k] if redact_sensitive else None
         )
         self.redact_mask = redact_mask
+        self._redactor = make_redactor(self._redact_keys_list, self.redact_mask)
         self.slow_request_ms = slow_request_ms
         self.warn_on_4xx = warn_on_4xx
         self._exclude_paths: frozenset[str] = frozenset(exclude_paths)
@@ -123,7 +125,7 @@ class ASGIAccessLogMiddleware:
             await self.app(scope, receive, send)
             return
 
-        raw_headers: list[tuple[bytes, bytes]] = list(scope.get("headers") or ())
+        raw_headers = scope.get("headers") or ()
         incoming_tid: Optional[str] = None
         content_type_raw: bytes = b""
         forwarded_for: bytes = b""
@@ -293,7 +295,7 @@ class ASGIAccessLogMiddleware:
 
         raw_query_str = query_bytes.decode("latin-1") if query_bytes else ""
         query_str = (
-            redact_query_fast(raw_query_str, self._redact_keys_list, self.redact_mask)
+            redact_query_fast(raw_query_str, self._redact_keys_list, self.redact_mask, self._redactor)
             if raw_query_str
             else ""
         )
@@ -350,26 +352,47 @@ class ASGIAccessLogMiddleware:
 
         client = self._explicit_client or fast_logd.get_client()
         if client is not None:
-            client.emit_event(
-                levelno,
-                levelname,
-                self.logger_name,
-                summary,
-                trace_id=trace_id,
-                fields=fields,
-                include_fields_in_text=False,
-                raw_pairs=self._select_headers(raw_headers),
-                raw_pairs_key="headers",
-                raw_payload=raw_payload,
-                raw_payload_key="body",
-                max_payload_bytes=self.max_body_bytes,
-                extra_pairs=extra_pairs,
-                extra_payloads=extra_payloads,
-                max_payload_bytes_map=max_bytes_map,
-                redact_keys=self._redact_keys_list,
-                redact_mask=self.redact_mask,
-                exc_text=exc_text,
-            )
+            if self._redactor is not None:
+                client.emit_event(
+                    levelno,
+                    levelname,
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=self._select_headers(raw_headers),
+                    raw_pairs_key="headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="body",
+                    max_payload_bytes=self.max_body_bytes,
+                    extra_pairs=extra_pairs,
+                    extra_payloads=extra_payloads,
+                    max_payload_bytes_map=max_bytes_map,
+                    redactor=self._redactor,
+                    exc_text=exc_text,
+                )
+            else:
+                client.emit_event(
+                    levelno,
+                    levelname,
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=self._select_headers(raw_headers),
+                    raw_pairs_key="headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="body",
+                    max_payload_bytes=self.max_body_bytes,
+                    extra_pairs=extra_pairs,
+                    extra_payloads=extra_payloads,
+                    max_payload_bytes_map=max_bytes_map,
+                    redact_keys=self._redact_keys_list,
+                    redact_mask=self.redact_mask,
+                    exc_text=exc_text,
+                )
             return
 
         # Graceful fallback to stdlib logging if `fast_logd.configure()` was not called yet.

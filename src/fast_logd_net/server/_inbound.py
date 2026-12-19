@@ -15,6 +15,7 @@ from .._common import (
     DEFAULT_TRACE_ID_HEADERS,
     BoundedBodyBuffer,
     content_type_matches,
+    make_redactor,
     normalize_header_selector,
     redact_query_fast,
     select_raw_headers,
@@ -153,6 +154,7 @@ class InboundAuditConfig:
             [k.lower() for k in redact_keys if k] if redact_sensitive else None
         )
         self.redact_mask = redact_mask
+        self.redactor = make_redactor(self.redact_keys_list, self.redact_mask)
         self.slow_request_ms = slow_request_ms
         self.warn_on_4xx = warn_on_4xx
         self.exclude_paths: frozenset[str] = frozenset(exclude_paths)
@@ -248,7 +250,7 @@ class InboundAuditConfig:
             levelno, levelname = 20, "INFO"
 
         query_str = (
-            redact_query_fast(query_str_raw, self.redact_keys_list, self.redact_mask)
+            redact_query_fast(query_str_raw, self.redact_keys_list, self.redact_mask, self.redactor)
             if query_str_raw
             else ""
         )
@@ -327,26 +329,47 @@ class InboundAuditConfig:
 
         client = self.explicit_client or fast_logd.get_client()
         if client is not None:
-            client.emit_event(
-                levelno,
-                levelname,
-                self.logger_name,
-                summary,
-                trace_id=trace_id,
-                fields=fields,
-                include_fields_in_text=False,
-                raw_pairs=selected_req_headers,
-                raw_pairs_key="headers",
-                raw_payload=raw_payload,
-                raw_payload_key="body",
-                max_payload_bytes=self.max_body_bytes,
-                extra_pairs=extra_pairs,
-                extra_payloads=extra_payloads,
-                max_payload_bytes_map=max_bytes_map,
-                redact_keys=self.redact_keys_list,
-                redact_mask=self.redact_mask,
-                exc_text=exc_text,
-            )
+            if self.redactor is not None:
+                client.emit_event(
+                    levelno,
+                    levelname,
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=selected_req_headers,
+                    raw_pairs_key="headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="body",
+                    max_payload_bytes=self.max_body_bytes,
+                    extra_pairs=extra_pairs,
+                    extra_payloads=extra_payloads,
+                    max_payload_bytes_map=max_bytes_map,
+                    redactor=self.redactor,
+                    exc_text=exc_text,
+                )
+            else:
+                client.emit_event(
+                    levelno,
+                    levelname,
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=selected_req_headers,
+                    raw_pairs_key="headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="body",
+                    max_payload_bytes=self.max_body_bytes,
+                    extra_pairs=extra_pairs,
+                    extra_payloads=extra_payloads,
+                    max_payload_bytes_map=max_bytes_map,
+                    redact_keys=self.redact_keys_list,
+                    redact_mask=self.redact_mask,
+                    exc_text=exc_text,
+                )
             return
 
         fallback_logger = logging.getLogger(self.logger_name)
