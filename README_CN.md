@@ -16,8 +16,38 @@
 - **零双次读 Body 与流式安全**：
   - 入站采用纯 ASGI 3.0 透传 `receive_tap` / `send_wrapper`（绝不继承 `BaseHTTPMiddleware`），完整兼容 `StreamingResponse`、SSE 与 WebSocket。
   - 出站自动识别流式上传与 `stream=True` / `client.stream()` / `preload_content=False` / `urllib.request` `read()`/`close()` 流式下载，绝不把大文件提前读入内存。
-- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.4.0`，按需适配已安装的 FastAPI / Starlette / httpx / httpx2 / requests / niquests / aiohttp / urllib3（及标准库 `urllib.request`）；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
-- **生产级细节齐备**：路由模板识别（`/orders/{order_id}`）、慢请求自动升 `WARNING`（`slow_request_ms`）、`4xx -> WARNING` / `5xx 与网络异常 -> ERROR`（自动附带折叠堆栈）、`httpx` 原生明文 INFO 日志自动抑制（避免重复与 URL 敏感词泄露）、`exclude_paths` / `exclude_hosts` / `exclude_url_prefixes` 过滤、防重复审计保护。
+- **零框架强依赖**：打包为纯 Python `py3-none-any.whl`，仅依赖 `fast-logd >= 0.8.1`，按需适配已安装的 FastAPI / Starlette / httpx / httpx2 / requests / niquests / aiohttp / urllib3（及标准库 `urllib.request`）；全面兼容 Python `3.10–3.15` 及无 GIL 版 `3.14t` / `3.15t`。
+- **生产级细节齐备**：路由模板识别（`/orders/{order_id}`）、慢请求自动升 `WARNING`（`slow_request_ms`）、`4xx -> WARNING` / `5xx 与网络异常 -> ERROR`（自动附带折叠堆栈）、`httpx`/`httpx2` 原生明文 INFO 日志自动抑制（避免重复与 URL 敏感词泄露）、`exclude_paths` / `exclude_hosts` / `exclude_url_prefixes` 过滤、防重复审计保护。
+
+---
+
+## 支持矩阵
+
+### Web 框架（入站）
+
+| 状态 | 框架 | 说明 |
+|---|---|---|
+| **内置封装** | **FastAPI**、**Starlette** | `instrument_fastapi()` / `instrument_starlette()`（保留原 `lifespan` 并自动刷盘） |
+| **开箱兼容（ASGI 3.0）** | **Litestar**、**Quart**、**Django（ASGI）**、**BlackSheep**、**Sanic（ASGI 模式）** | 外层直接包裹 `AccessLogMiddleware` |
+| **暂未内置** | Flask、Django（WSGI）、Bottle、Falcon、`aiohttp.web`、Tornado、Robyn | WSGI 或非标准 ASGI 框架需单独适配器 |
+
+### Web / ASGI 服务器
+
+- **开箱支持**：**Uvicorn**、**Granian**、**Hypercorn**、**Gunicorn + `UvicornWorker`**（`fast-logd` 自动兼容 Linux `fork()` 重连）、**Daphne**。
+
+### HTTP 客户端（出站，共 7 个）
+
+| 库 | 同步 / 异步 | 全局启用 API | 显式实例 API | 关键特性 |
+|---|---|---|---|---|
+| **`httpx`** | 同步 & 异步 | `instrument_httpx()` | `AuditTransport` / `AsyncAuditTransport` | 透传兼容 `client.stream()`；自动抑制原生 `"httpx"` INFO 日志 |
+| **`httpx2`** | 同步 & 异步 | `instrument_httpx2()` | `AuditHttpx2Transport` / `AsyncAuditHttpx2Transport` | 透传兼容 `client.stream()`；自动抑制原生 `"httpx2"` INFO 日志 |
+| **`requests`** | 同步 | `instrument_requests()` | `AuditSession` / `AuditHTTPAdapter` | 保护 `stream=True` 与文件上传；与 `urllib3` 自动去重 |
+| **`niquests`** | 同步 & 异步 | `instrument_niquests()` | `AuditNiquestsSession` / `AsyncAuditNiquestsSession` | 支持 HTTP/2 & HTTP/3（`urllib3-future`）；保护 `stream=True` / `AsyncResponse` |
+| **`aiohttp`** | 异步 | `instrument_aiohttp()` | `create_aiohttp_trace_config()` | 基于 `TraceConfig`；全局模式对之后新建的 `ClientSession` 生效 |
+| **`urllib3`** | 同步 | `instrument_urllib3()` | `AuditPoolManager` | 覆盖 `urllib3.request`、`PoolManager`、`ProxyManager` 与连接池；重定向单条去重 |
+| **`urllib.request`** | 同步（标准库） | `instrument_urllib()` | — | 覆盖 `urlopen()` 与 `build_opener()`；跳过非 HTTP 协议；捕获 `HTTPError` 状态码 |
+
+> 源码目录结构：`src/fast_logd_asgi/server/`（入站 ASGI）与 `src/fast_logd_asgi/client/`（出站 HTTP 客户端），全部公开 API 均在顶层 `fast_logd_asgi` 统一导出。
 
 ---
 
@@ -29,7 +59,7 @@ pip install fast-logd-asgi
 uv pip install fast-logd-asgi
 ```
 
-依赖 `fast-logd >= 0.4.0`（可从 [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases) 下载对应平台 wheel）。
+依赖 `fast-logd >= 0.8.1`（可从 [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases) 下载对应平台 wheel）。
 
 ---
 

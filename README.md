@@ -17,8 +17,38 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 - **Zero Double Reads & Streaming Safe**:
   - Inbound uses pure ASGI 3.0 pass-through `receive_tap` / `send_wrapper` (never `BaseHTTPMiddleware`), natively supporting `StreamingResponse`, SSE, and WebSockets.
   - Outbound handles `httpx`/`httpx2` `client.stream()`, `requests`/`niquests` `stream=True`, `aiohttp` streaming responses, `urllib3` `preload_content=False`, and `urllib.request` `read()`/`close()` streams without eagerly buffering large downloads into memory.
-- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.4.0`. Optional integration with FastAPI, Starlette, httpx, httpx2, requests, niquests, aiohttp, urllib3 (plus stdlib `urllib.request`) on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
-- **Production Polish**: Route templates (`/orders/{order_id}`), slow-request escalation (`slow_request_ms`), status/error log levels (`2xx/3xx -> INFO`, `4xx -> WARNING`, `5xx` & network errors -> `ERROR` with clean collapsed tracebacks), automatic suppression of `httpx`'s built-in unredacted INFO logger, double-audit guards, and lowercase JSONL header keys.
+- **Zero Framework Lock-In**: Pure Python (`py3-none-any.whl`) depending only on `fast-logd >= 0.8.1`. Optional integration with FastAPI, Starlette, httpx, httpx2, requests, niquests, aiohttp, urllib3 (plus stdlib `urllib.request`) on Python `3.10–3.15` including free-threaded `3.14t` / `3.15t`.
+- **Production Polish**: Route templates (`/orders/{order_id}`), slow-request escalation (`slow_request_ms`), status/error log levels (`2xx/3xx -> INFO`, `4xx -> WARNING`, `5xx` & network errors -> `ERROR` with clean collapsed tracebacks), automatic suppression of `httpx`/`httpx2`'s built-in unredacted INFO loggers, double-audit guards, and lowercase JSONL header keys.
+
+---
+
+## Supported Matrix
+
+### Web Frameworks (Inbound)
+
+| Status | Frameworks | Notes |
+|---|---|---|
+| **Built-in helper** | **FastAPI**, **Starlette** | `instrument_fastapi()` / `instrument_starlette()` (lifespan-preserving flush) |
+| **Compatible (ASGI 3.0)** | **Litestar**, **Quart**, **Django (ASGI)**, **BlackSheep**, **Sanic (ASGI mode)** | Wrap app directly with `AccessLogMiddleware` |
+| **Not yet built-in** | Flask, Django (WSGI), Bottle, Falcon, `aiohttp.web`, Tornado, Robyn | WSGI / non-ASGI stacks require a separate adapter |
+
+### Web / ASGI Servers
+
+- **Out of the box**: **Uvicorn**, **Granian**, **Hypercorn**, **Gunicorn + `UvicornWorker`** (`fast-logd` auto-recovers after Linux `fork()`), **Daphne**.
+
+### HTTP Clients (Outbound — 7 Libraries)
+
+| Library | Sync / Async | Global API | Explicit Wrapper | Key Notes |
+|---|---|---|---|---|
+| **`httpx`** | Sync & Async | `instrument_httpx()` | `AuditTransport` / `AsyncAuditTransport` | Pass-through `client.stream()`; suppresses raw `"httpx"` INFO logger |
+| **`httpx2`** | Sync & Async | `instrument_httpx2()` | `AuditHttpx2Transport` / `AsyncAuditHttpx2Transport` | Pass-through `client.stream()`; suppresses raw `"httpx2"` INFO logger |
+| **`requests`** | Sync | `instrument_requests()` | `AuditSession` / `AuditHTTPAdapter` | Safe `stream=True` & file uploads; deduplicates inner `urllib3` calls |
+| **`niquests`** | Sync & Async | `instrument_niquests()` | `AuditNiquestsSession` / `AsyncAuditNiquestsSession` | HTTP/2 & HTTP/3 (`urllib3-future`); safe `stream=True` / `AsyncResponse` |
+| **`aiohttp`** | Async | `instrument_aiohttp()` | `create_aiohttp_trace_config()` | Uses `TraceConfig`; global mode applies to newly created `ClientSession` |
+| **`urllib3`** | Sync | `instrument_urllib3()` | `AuditPoolManager` | Covers `urllib3.request`, `PoolManager`, `ProxyManager`, and connection pools; single-row redirects |
+| **`urllib.request`** | Sync (stdlib) | `instrument_urllib()` | — | Covers `urlopen()` & `build_opener()`; skips non-HTTP schemes; captures `HTTPError` status |
+
+> Package layout: `src/fast_logd_asgi/server/` (inbound ASGI) and `src/fast_logd_asgi/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_asgi`.
 
 ---
 
@@ -30,7 +60,7 @@ pip install fast-logd-asgi
 uv pip install fast-logd-asgi
 ```
 
-Requires `fast-logd >= 0.4.0` (prebuilt wheels available on [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
+Requires `fast-logd >= 0.8.1` (prebuilt wheels available on [fast-logd Releases](https://github.com/Ngone6325/fast-logd/releases)).
 
 ---
 

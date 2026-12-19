@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fast-logd-asgi"
-version = "0.4.0"
+version = "0.4.1"
 description = "Inbound ASGI (FastAPI/Starlette) & outbound HTTP (httpx/httpx2/requests/niquests/aiohttp/urllib3/urllib) audit logging powered by fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -46,7 +46,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "fast-logd>=0.4.0",
+    "fast-logd>=0.8.1",
 ]
 
 [project.optional-dependencies]
