@@ -564,3 +564,37 @@ def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle
     row3 = rows[2]
     assert "response_body" not in row3
     assert "response_body_omitted" not in row3
+
+
+def test_instrument_fastapi_forwards_auto_spawn_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict] = []
+
+    class DummyClient:
+        def close(self, timeout_ms: int = 2000) -> bool:
+            return True
+
+    def fake_configure(**kwargs):
+        captured.append(kwargs)
+        return DummyClient()
+
+    fast_logd.close(1000)
+    monkeypatch.setattr(fast_logd, "configure", fake_configure)
+
+    app1 = FastAPI()
+    instrument_fastapi(app1, file="logs/a.log", console=False)
+    assert "auto_spawn" not in captured[0]
+    assert "daemon_allowed_dirs" not in captured[0]
+    assert "daemon_parent_pid" not in captured[0]
+
+    app2 = FastAPI()
+    instrument_fastapi(
+        app2,
+        file="logs/b.log",
+        console=False,
+        auto_spawn=True,
+        daemon_allowed_dirs=["logs"],
+        daemon_parent_pid=1234,
+    )
+    assert captured[1]["auto_spawn"] is True
+    assert captured[1]["daemon_allowed_dirs"] == ["logs"]
+    assert captured[1]["daemon_parent_pid"] == 1234

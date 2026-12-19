@@ -32,6 +32,9 @@ def instrument_app(
     # Optional fast-logd auto-configuration parameters
     configure_logging: Optional[bool] = None,
     addr: Optional[str] = None,
+    auto_spawn: bool = False,
+    daemon_allowed_dirs: Optional[Sequence[Union[str, Path]]] = None,
+    daemon_parent_pid: Optional[int] = None,
     console: Union[bool, str] = True,
     file: Optional[Union[str, Path]] = None,
     error_file: Optional[Union[str, Path]] = None,
@@ -83,23 +86,31 @@ def instrument_app(
     )
 
     if should_configure:
-        active_client = fast_logd.configure(
-            addr=addr,
-            console=console,
-            file=file,
-            error_file=error_file,
-            level=level,
-            colorize=colorize,
-            format=format,
-            serialize=serialize,
-            rotation=rotation,
-            retention=retention,
-            compression=compression,
-            backup_naming=backup_naming,
-            filters=filters,
-            trace_id_var=trace_id_var,
-            clean_traceback=clean_traceback,
-        )
+        configure_kwargs: dict[str, Any] = {
+            "addr": addr,
+            "console": console,
+            "file": file,
+            "error_file": error_file,
+            "level": level,
+            "colorize": colorize,
+            "format": format,
+            "serialize": serialize,
+            "rotation": rotation,
+            "retention": retention,
+            "compression": compression,
+            "backup_naming": backup_naming,
+            "filters": filters,
+            "trace_id_var": trace_id_var,
+            "clean_traceback": clean_traceback,
+        }
+        # Only forward auto-spawn options when used so older fast-logd releases remain compatible.
+        if auto_spawn:
+            configure_kwargs["auto_spawn"] = auto_spawn
+        if daemon_allowed_dirs is not None:
+            configure_kwargs["daemon_allowed_dirs"] = daemon_allowed_dirs
+        if daemon_parent_pid is not None:
+            configure_kwargs["daemon_parent_pid"] = daemon_parent_pid
+        active_client = fast_logd.configure(**configure_kwargs)
     elif active_client is None:
         active_client = fast_logd.get_client()
 

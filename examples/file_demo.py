@@ -1,6 +1,14 @@
 """File-logging FastAPI + outbound HTTP audit demo (rotation, compression, JSONL via fast-logd).
 
-1. Start the single-writer fast-logd daemon (pick one mode):
+Single-terminal quickstart (fast-logd >= 0.7.0, pick either option):
+
+   # Option 1 — CLI wrapper (great for dev & single-container Docker, no entrypoint.sh):
+   fast-logd run --allowed-dir logs -- uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
+
+   # Option 2 — Pass `auto_spawn=True` to `instrument_fastapi(...)` below, then run directly:
+   uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
+
+Or run a standalone daemon manually (multi-container Compose / K8s sidecar / shared host):
 
    # Mode A (Linux / macOS / Docker, fast-logd >= 0.5.0 — Unix Domain Socket, no TCP port):
    fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir logs
@@ -12,9 +20,6 @@
 
    # Mode C (Fixed loopback TCP):
    fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
-
-2. Run FastAPI (multi-worker safe, zero file lock contention):
-   uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ app = FastAPI(title="fast-logd-asgi file-logging demo")
 #    Reads `FAST_LOGD_ADDR` automatically (supports `unix://`, `file:`, and TCP on fast-logd >= 0.5.0).
 instrument_fastapi(
     app,
+    # auto_spawn=True,                   # Auto-start embedded daemon on fast-logd >= 0.7.0
     # addr="file:logs/fast-logd.addr",   # Or "unix:///tmp/fast-logd.sock" (fast-logd >= 0.5.0)
     console=True,
     file="logs/api.log",
