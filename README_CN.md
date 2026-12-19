@@ -37,6 +37,30 @@ uv pip install fast-logd-asgi
 
 ### 1. 启动 `fast-logd` 守护进程（若仅打 `stdout` 可跳过）
 
+> 若仅输出到 `stdout`/`stderr`（`file=None, error_file=None`），**无需启动 `fast-logd`**，客户端不会建立任何网络连接。参考 [`examples/console_demo.py`](examples/console_demo.py)。
+
+**方式 A — Unix Domain Socket（推荐用于 Linux / macOS 与 Docker `--network=host`，需 `fast-logd >= 0.5.0`）：**
+
+```bash
+fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir logs
+# 设置环境变量：FAST_LOGD_ADDR=unix:///tmp/fast-logd.sock
+# 或代码中传参：instrument_fastapi(app, addr="unix:///tmp/fast-logd.sock", ...)
+```
+
+**方式 B — 动态随机端口 + `--addr-file`（Windows / 跨平台推荐，避免端口冲突，需 `fast-logd >= 0.5.0`）：**
+
+```bash
+# 终端 1
+fast-logd --bind 127.0.0.1:0 --addr-file logs/fast-logd.addr --output logs/default.log --allowed-dir logs
+
+# 终端 2（Linux / macOS）
+export FAST_LOGD_ADDR="file:logs/fast-logd.addr"
+# 终端 2（PowerShell）
+$env:FAST_LOGD_ADDR = "file:logs/fast-logd.addr"
+```
+
+**方式 C — 固定回环 TCP（本地开发或 Docker bridge 独立网络）：**
+
 ```bash
 fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
 ```
@@ -46,8 +70,6 @@ fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
 ```python
 import logging
 import httpx
-import requests
-import aiohttp
 from fastapi import FastAPI
 from fast_logd_asgi import instrument_fastapi, instrument_http_clients
 
@@ -102,11 +124,36 @@ async def checkout(payload: dict):
 uvicorn app:app --workers 4 --no-access-log
 ```
 
+### 3. 可直接运行的示例（`examples/`）
+
+- **[`examples/console_demo.py`](examples/console_demo.py)** — 纯控制台输出，不写日志文件，**无需启动 `fast-logd`**：
+  ```powershell
+  uvicorn examples.console_demo:app --port 8080 --reload --no-access-log
+  ```
+- **[`examples/file_demo.py`](examples/file_demo.py)** — 文件轮转压缩 + JSONL + 出站 `httpx` 审计（PowerShell `file:` 动态端口启动）：
+  ```powershell
+  # 终端 1
+  fast-logd --bind 127.0.0.1:0 --addr-file logs/fast-logd.addr --output logs/default.log --allowed-dir logs
+
+  # 终端 2
+  $env:FAST_LOGD_ADDR = "file:logs/fast-logd.addr"
+  uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
+  ```
+  （本地热重载调试可将 `--workers 4` 替换为 `--reload`。）
+- **[`examples/fastapi_demo.py`](examples/fastapi_demo.py)** — 基础 FastAPI 入站审计与 SSE 流式响应示例。
+
+> **关于 `uv run` 的提示**：若 `fast-logd` 是通过本地或 GitHub Release wheel 安装（未上传至 PyPI），请激活 `.venv` 后直接运行 `uvicorn` / `fastapi dev`，或使用 `uv run --no-sync ...` 跳过向 PyPI 重新解析依赖。
+
 ---
 
 ## 出站 HTTP 客户端精细接入（全局零侵入 vs 显式实例）
 
 除了 `instrument_http_clients()` 一键全量启用外，每个库均支持**单独全局启用**与**显式按实例挂载**（且内置防重复审计保护）：
+
+> **全局启用注意事项**：
+> - 请将 `instrument_http_clients()` 放在**模块顶层**或 **`lifespan`** 中（不要放在 `if __name__ == "__main__":` 内），确保每个 Worker 进程均已生效。
+> - `httpx` 与 `requests` patch 类级 `send()`，同进程其他文件**先创建或后创建**的 `Client` / `AsyncClient` / `Session` 都会自动记录审计日志。
+> - `aiohttp` patch `ClientSession.__init__()`，**仅对调用之后新建的 `ClientSession` 生效**。
 
 ### `httpx`（同步 `Client` + 异步 `AsyncClient`）
 
@@ -245,6 +292,15 @@ instrument_starlette(
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | 下游慢接口告警与 `4xx` 级别控制 |
 | `exclude_hosts` / `exclude_url_prefixes` | `()` | 忽略指定主机（如注册中心、健康探针）或 URL 前缀 |
 | `suppress_httpx_logger`（仅 `instrument_httpx`） | `True` | 自动将 `httpx` 原生 logger 提升至 `WARNING`，避免重复记录与明文 URL 泄露 |
+
+---
+
+## Docker 部署要点
+
+- **纯 `stdout` JSONL 模式（最简，无需启 `fast-logd`）**：设置 `console="stdout", file=None, error_file=None, serialize=True, colorize=False`，直接由 Docker / Fluent Bit / Loki 采集标准输出。
+- **落盘文件 + 轮转压缩**：同容器拉起或使用独立 Sidecar 挂载同一日志目录并保持绝对路径一致（如 `/var/log/app`）；Linux/同网络推荐 `unix:///tmp/fast-logd.sock`，跨容器 Compose 使用 `--bind 0.0.0.0:19527`（勿映射到宿主机端口）。
+- **优雅停机**：`fast-logd >= 0.4.0` 已原生同时监听 `SIGINT` 与 Unix `SIGTERM`。
+- **镜像与时区**：推荐 `python:3.x-slim`（兼容 `manylinux` wheel），并安装 `tzdata` 设置 `TZ=Asia/Shanghai`，避免日志时间与 `"00:00"` 轮转偏移 8 小时。
 
 ---
 

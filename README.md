@@ -38,6 +38,30 @@ Requires `fast-logd >= 0.4.0` (prebuilt wheels available on [fast-logd Releases]
 
 ### 1. Start the `fast-logd` daemon (optional if only logging to `stdout`)
 
+> If you only log to `stdout`/`stderr` (`file=None, error_file=None`), **skip starting `fast-logd`** — no TCP or Unix socket connection is made. See [`examples/console_demo.py`](examples/console_demo.py).
+
+**Option A — Unix Domain Socket (Linux / macOS / Docker `--network=host`, requires `fast-logd >= 0.5.0`):**
+
+```bash
+fast-logd --socket /tmp/fast-logd.sock --output logs/default.log --allowed-dir logs
+# Set env: FAST_LOGD_ADDR=unix:///tmp/fast-logd.sock
+# Or pass: instrument_fastapi(app, addr="unix:///tmp/fast-logd.sock", ...)
+```
+
+**Option B — Dynamic random port + `--addr-file` (Windows / cross-platform, avoids port conflicts, requires `fast-logd >= 0.5.0`):**
+
+```bash
+# Terminal 1
+fast-logd --bind 127.0.0.1:0 --addr-file logs/fast-logd.addr --output logs/default.log --allowed-dir logs
+
+# Terminal 2 (Linux/macOS)
+export FAST_LOGD_ADDR="file:logs/fast-logd.addr"
+# Terminal 2 (PowerShell)
+$env:FAST_LOGD_ADDR = "file:logs/fast-logd.addr"
+```
+
+**Option C — Fixed loopback TCP (local dev or Docker bridge network):**
+
 ```bash
 fast-logd --bind 127.0.0.1:19527 --output logs/default.log --allowed-dir logs
 ```
@@ -101,11 +125,35 @@ Run with multiple workers and disable Uvicorn's slower built-in access log:
 uvicorn app:app --workers 4 --no-access-log
 ```
 
+### 3. Runnable Examples
+
+- **[`examples/console_demo.py`](examples/console_demo.py)** — stdout only, zero log files, **no `fast-logd` daemon needed**:
+  ```bash
+  uvicorn examples.console_demo:app --port 8080 --reload --no-access-log
+  ```
+- **[`examples/file_demo.py`](examples/file_demo.py)** — rotated/compressed log files + JSONL + outbound `httpx` tracing:
+  ```powershell
+  # Terminal 1 (PowerShell, dynamic port via fast-logd >= 0.5.0)
+  fast-logd --bind 127.0.0.1:0 --addr-file logs/fast-logd.addr --output logs/default.log --allowed-dir logs
+
+  # Terminal 2 (PowerShell)
+  $env:FAST_LOGD_ADDR = "file:logs/fast-logd.addr"
+  uvicorn examples.file_demo:app --port 8080 --workers 4 --no-access-log
+  ```
+- **[`examples/fastapi_demo.py`](examples/fastapi_demo.py)** — minimal FastAPI inbound access/audit demo (includes `StreamingResponse` SSE).
+
+> **Note when running via `uv`**: If `fast-logd` is installed from a local wheel or GitHub Release instead of PyPI, use `uv run --no-sync ...` (or call `uvicorn` / `fastapi dev` directly inside the activated `.venv`) to skip registry resolution.
+
 ---
 
 ## Outbound HTTP Client Instrumentation (Global vs Explicit)
 
 Every supported client provides both **zero-code global patching** and **explicit per-instance wrappers** (with built-in double-audit guards):
+
+> **Important scope notes**:
+> - Call `instrument_http_clients()` at **module top-level** or inside **`lifespan`** (not under `if __name__ == "__main__":`) so every worker process applies the patch.
+> - `httpx` and `requests` patch class-level `send()`, so clients created **before or after** `instrument_http_clients()` are automatically audited across all modules in the same process.
+> - `aiohttp` patches `ClientSession.__init__()`, so **only new `ClientSession` instances created after** `instrument_aiohttp()` / `instrument_http_clients()` are audited.
 
 ### `httpx` (Sync `Client` & Async `AsyncClient`)
 
@@ -244,6 +292,15 @@ instrument_starlette(
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Slow downstream escalation and `4xx` level control |
 | `exclude_hosts` / `exclude_url_prefixes` | `()` | Skip specific hosts (e.g. discovery/heartbeat endpoints) or URL prefixes |
 | `suppress_httpx_logger` (`instrument_httpx` only) | `True` | Raises stdlib `"httpx"` logger to `WARNING` to prevent duplicate unredacted URL logs |
+
+---
+
+## Docker Deployment Tips
+
+- **Stdout JSONL mode (simplest, no daemon needed)**: set `console="stdout", file=None, error_file=None, serialize=True, colorize=False` and let Docker / Fluent Bit / Loki collect container stdout.
+- **File logging with rotation/compression**: run `fast-logd` in the same container (via entrypoint) or as a sidecar sharing the same log directory and absolute path (e.g. `/var/log/app`). Use `unix:///tmp/fast-logd.sock` on Linux/host-network, or `--bind 0.0.0.0:19527` across Compose containers.
+- **Graceful shutdown**: `fast-logd >= 0.4.0` handles both `SIGINT` and Unix `SIGTERM` cleanly.
+- **Timezone & base image**: use `python:3.x-slim` (glibc for `manylinux` wheels) and set `TZ=Asia/Shanghai` with `tzdata` installed so timestamps and `"00:00"` daily rotation align with local time.
 
 ---
 
