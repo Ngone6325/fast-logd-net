@@ -42,9 +42,16 @@ def _inject_trace_header(request: Any, config: OutboundAuditConfig) -> str:
     if hdr:
         existing = request.headers.get(hdr)
         if existing:
-            return tid or str(existing)
-        if tid:
+            tid = tid or str(existing)
+        elif tid:
             request.headers[hdr] = tid
+    tid, extra = config.outbound_w3c_headers(
+        tid,
+        has_traceparent=bool(request.headers.get("traceparent")),
+        has_tracestate=bool(request.headers.get("tracestate")),
+    )
+    for k, v in extra:
+        request.headers[k] = v
     return tid
 
 

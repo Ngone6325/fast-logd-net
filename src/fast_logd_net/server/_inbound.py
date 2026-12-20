@@ -20,6 +20,14 @@ from .._common import (
     redact_query_fast,
     select_raw_headers,
 )
+from .._trace import (
+    TRACE_CONTEXT,
+    TraceContext,
+    attach_trace_fields,
+    build_inbound_trace_context,
+    normalize_sample_rate,
+    should_emit_audit,
+)
 
 
 def maybe_configure_fast_logd(
@@ -113,6 +121,12 @@ class InboundAuditConfig:
         exclude_prefixes: Iterable[str] = (),
         trust_proxy_headers: bool = False,
         clean_traceback: bool = True,
+        w3c_trace_context: bool = True,
+        generate_w3c_trace: bool = False,
+        sample_rate: float = 1.0,
+        always_log_errors: bool = True,
+        always_log_slow: bool = True,
+        respect_trace_sampled: bool = False,
     ) -> None:
         self.explicit_client = client
         self.logger_name = logger_name
@@ -161,6 +175,12 @@ class InboundAuditConfig:
         self.exclude_prefixes: tuple[str, ...] = tuple(exclude_prefixes)
         self.trust_proxy_headers = trust_proxy_headers
         self.clean_traceback = clean_traceback
+        self.w3c_trace_context = w3c_trace_context
+        self.generate_w3c_trace = generate_w3c_trace
+        self.sample_rate = normalize_sample_rate(sample_rate)
+        self.always_log_errors = always_log_errors
+        self.always_log_slow = always_log_slow
+        self.respect_trace_sampled = respect_trace_sampled
 
     @property
     def wants_headers(self) -> bool:
@@ -185,10 +205,26 @@ class InboundAuditConfig:
         default_port: int = 0,
     ) -> tuple[str, str, int, bytes]:
         """Extract `(trace_id, client_ip, client_port, content_type_raw)` from raw headers."""
+        trace_id, client_ip, client_port, content_type_raw, _trace_ctx = (
+            self.resolve_request_meta_with_trace(
+                raw_headers, default_ip=default_ip, default_port=default_port
+            )
+        )
+        return trace_id, client_ip, client_port, content_type_raw
+
+    def resolve_request_meta_with_trace(
+        self,
+        raw_headers: Sequence[tuple[bytes, bytes]],
+        default_ip: str = "unknown",
+        default_port: int = 0,
+    ) -> tuple[str, str, int, bytes, Optional[TraceContext]]:
+        """Extract `(trace_id, client_ip, client_port, content_type_raw, trace_ctx)` from headers."""
         incoming_tid: Optional[str] = None
         content_type_raw = b""
         forwarded_for = b""
         real_ip = b""
+        traceparent_raw: Optional[str] = None
+        tracestate_raw: Optional[str] = None
 
         for k, v in raw_headers:
             kl = k.lower()
@@ -198,13 +234,28 @@ class InboundAuditConfig:
                     incoming_tid = decoded
             elif kl == b"content-type":
                 content_type_raw = v
+            elif self.w3c_trace_context and kl == b"traceparent" and traceparent_raw is None:
+                traceparent_raw = v.decode("latin-1", errors="replace")
+            elif self.w3c_trace_context and kl == b"tracestate" and tracestate_raw is None:
+                tracestate_raw = v.decode("latin-1", errors="replace")
             elif self.trust_proxy_headers:
                 if kl == b"x-forwarded-for" and not forwarded_for:
                     forwarded_for = v
                 elif kl == b"x-real-ip" and not real_ip:
                     real_ip = v
 
-        trace_id = incoming_tid or fast_logd.next_trace_id()
+        trace_ctx = build_inbound_trace_context(
+            w3c_enabled=self.w3c_trace_context,
+            generate_w3c=self.generate_w3c_trace,
+            traceparent_raw=traceparent_raw,
+            tracestate_raw=tracestate_raw,
+            sample_rate=self.sample_rate,
+        )
+        trace_id = (
+            incoming_tid
+            or (trace_ctx.trace_id if trace_ctx is not None else None)
+            or fast_logd.next_trace_id()
+        )
         client_ip = default_ip or "unknown"
         client_port = int(default_port or 0)
         if self.trust_proxy_headers:
@@ -216,7 +267,29 @@ class InboundAuditConfig:
                 ip_str = real_ip.strip().decode("latin-1", errors="replace")
                 if ip_str:
                     client_ip = ip_str
-        return trace_id, client_ip, client_port, content_type_raw
+        return trace_id, client_ip, client_port, content_type_raw, trace_ctx
+
+    def bind_trace(self, trace_id: str, trace_ctx: Optional[TraceContext]) -> tuple[Any, Any]:
+        """Bind `trace_id_var` and (when active) `TRACE_CONTEXT`."""
+        tid_token = self.trace_id_var.set(trace_id)
+        ctx_token = TRACE_CONTEXT.set(trace_ctx) if trace_ctx is not None else None
+        return (tid_token, ctx_token)
+
+    def reset_trace(self, tokens: Any) -> None:
+        """Reset tokens returned by `bind_trace()` safely."""
+        if tokens is None:
+            return
+        tid_token, ctx_token = tokens
+        if ctx_token is not None:
+            try:
+                TRACE_CONTEXT.reset(ctx_token)
+            except ValueError:
+                pass
+        if tid_token is not None:
+            try:
+                self.trace_id_var.reset(tid_token)
+            except ValueError:
+                pass
 
     def emit(
         self,
@@ -239,9 +312,22 @@ class InboundAuditConfig:
         resp_body: Optional[bytes] = None,
         resp_body_omitted: Optional[str] = None,
         exc_text: Optional[str] = None,
+        trace_ctx: Optional[TraceContext] = None,
     ) -> None:
         duration_ms = round(duration_ms, 3)
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
+        is_error = exc_text is not None or status_code >= 400
+        if not should_emit_audit(
+            sample_rate=self.sample_rate,
+            always_log_errors=self.always_log_errors,
+            always_log_slow=self.always_log_slow,
+            respect_trace_sampled=self.respect_trace_sampled,
+            trace_id=trace_id,
+            trace_ctx=trace_ctx,
+            is_error=is_error,
+            is_slow=is_slow,
+        ):
+            return
         if exc_text is not None or status_code >= 500:
             levelno, levelname = 40, "ERROR"
         elif is_slow or (self.warn_on_4xx and status_code >= 400):
@@ -276,6 +362,7 @@ class InboundAuditConfig:
             fields["route"] = route_path
         if is_slow:
             fields["slow"] = True
+        attach_trace_fields(fields, trace_id, trace_ctx)
 
         raw_payload: Optional[bytes] = req_body
         if req_body_omitted:

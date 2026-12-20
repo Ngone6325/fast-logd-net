@@ -68,6 +68,12 @@ def instrument_sanic(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
 ) -> fast_logd.LogClient:
     """Attach native request/response audit middlewares and shutdown flush to a Sanic app."""
     active_client = maybe_configure_fast_logd(
@@ -115,6 +121,12 @@ def instrument_sanic(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
     )
 
     async def _on_request(request: Any) -> None:
@@ -130,10 +142,12 @@ def instrument_sanic(
         except (TypeError, ValueError):
             client_port_default = 0
 
-        trace_id, client_ip, client_port, content_type_raw = cfg.resolve_request_meta(
-            raw_headers, default_ip=client_ip_default, default_port=client_port_default
+        trace_id, client_ip, client_port, content_type_raw, trace_ctx = (
+            cfg.resolve_request_meta_with_trace(
+                raw_headers, default_ip=client_ip_default, default_port=client_port_default
+            )
         )
-        token = cfg.trace_id_var.set(trace_id)
+        tokens = cfg.bind_trace(trace_id, trace_ctx)
 
         method = str(request.method or "GET").upper()
         req_body: Optional[bytes] = None
@@ -151,7 +165,8 @@ def instrument_sanic(
         request.ctx._fast_logd_excluded = False
         request.ctx._fast_logd_start = time.perf_counter()
         request.ctx._fast_logd_trace_id = trace_id
-        request.ctx._fast_logd_token = token
+        request.ctx._fast_logd_trace_ctx = trace_ctx
+        request.ctx._fast_logd_token = tokens
         request.ctx._fast_logd_client_ip = client_ip
         request.ctx._fast_logd_client_port = client_port
         request.ctx._fast_logd_raw_headers = raw_headers
@@ -169,20 +184,29 @@ def instrument_sanic(
         try:
             start = getattr(request.ctx, "_fast_logd_start", time.perf_counter())
             trace_id = getattr(request.ctx, "_fast_logd_trace_id", "")
+            trace_ctx = getattr(request.ctx, "_fast_logd_trace_ctx", None)
             raw_headers = getattr(request.ctx, "_fast_logd_raw_headers", None)
             if not trace_id:
                 raw_headers = headers_to_raw_pairs(request.headers)
-                trace_id, client_ip, client_port, _ct = cfg.resolve_request_meta(
-                    raw_headers, default_ip=str(getattr(request, "ip", None) or "unknown")
+                trace_id, client_ip, client_port, _ct, trace_ctx = (
+                    cfg.resolve_request_meta_with_trace(
+                        raw_headers, default_ip=str(getattr(request, "ip", None) or "unknown")
+                    )
                 )
             else:
                 client_ip = getattr(request.ctx, "_fast_logd_client_ip", "unknown")
                 client_port = getattr(request.ctx, "_fast_logd_client_port", 0)
 
             hdr_name = cfg.response_trace_header
-            if hdr_name and response is not None and hasattr(response, "headers"):
-                if hdr_name not in response.headers:
+            if response is not None and hasattr(response, "headers"):
+                if hdr_name and hdr_name not in response.headers:
                     response.headers[hdr_name] = trace_id
+                if (
+                    cfg.w3c_trace_context
+                    and trace_ctx is not None
+                    and "traceparent" not in response.headers
+                ):
+                    response.headers["traceparent"] = trace_ctx.to_traceparent()
 
             status_code = int(getattr(response, "status", 200) or 200)
             resp_raw_headers = (
@@ -231,13 +255,10 @@ def instrument_sanic(
                 req_body_omitted=getattr(request.ctx, "_fast_logd_req_body_omitted", None),
                 resp_body=resp_body,
                 resp_body_omitted=resp_body_omitted,
+                trace_ctx=trace_ctx,
             )
         finally:
-            if token is not None:
-                try:
-                    cfg.trace_id_var.reset(token)
-                except ValueError:
-                    pass
+            cfg.reset_trace(token)
 
     app.register_middleware(_on_request, attach_to="request")
     app.register_middleware(_on_response, attach_to="response")

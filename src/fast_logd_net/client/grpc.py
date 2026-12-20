@@ -92,11 +92,17 @@ def _decode_method(method: Any) -> str:
 def _inject_metadata_sync(details: Any, cfg: GRPCAuditConfig) -> tuple[Any, list[tuple[bytes, bytes]], str]:
     raw_meta = normalize_grpc_metadata(details.metadata)
     tid, present = cfg.resolve_outgoing_trace_id(raw_meta)
+    to_add: list[tuple[str, str]] = []
     hdr = cfg.propagate_trace_header
     if hdr and tid and not present:
+        to_add.append((hdr, tid))
+    tid, w3c_pairs = cfg.outbound_w3c_metadata(raw_meta, tid)
+    to_add.extend(w3c_pairs)
+    if to_add:
         items = list(details.metadata) if details.metadata else []
-        items.append((hdr, tid))
-        raw_meta.append((hdr.encode("latin-1"), tid.encode("latin-1")))
+        for k, v in to_add:
+            items.append((k, v))
+            raw_meta.append((k.encode("latin-1"), v.encode("latin-1")))
         new_details = _SyncCallDetails(
             method=details.method,
             timeout=getattr(details, "timeout", None),
@@ -112,11 +118,17 @@ def _inject_metadata_sync(details: Any, cfg: GRPCAuditConfig) -> tuple[Any, list
 def _inject_metadata_aio(details: Any, cfg: GRPCAuditConfig) -> tuple[Any, list[tuple[bytes, bytes]], str]:
     raw_meta = normalize_grpc_metadata(details.metadata)
     tid, present = cfg.resolve_outgoing_trace_id(raw_meta)
+    to_add: list[tuple[str, str]] = []
     hdr = cfg.propagate_trace_header
     if hdr and tid and not present:
+        to_add.append((hdr, tid))
+    tid, w3c_pairs = cfg.outbound_w3c_metadata(raw_meta, tid)
+    to_add.extend(w3c_pairs)
+    if to_add:
         items = list(details.metadata) if details.metadata else []
-        items.append((hdr, tid))
-        raw_meta.append((hdr.encode("latin-1"), tid.encode("latin-1")))
+        for k, v in to_add:
+            items.append((k, v))
+            raw_meta.append((k.encode("latin-1"), v.encode("latin-1")))
         new_details = _AioCallDetails(
             method=details.method,
             timeout=getattr(details, "timeout", None),

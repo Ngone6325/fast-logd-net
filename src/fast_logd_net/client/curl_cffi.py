@@ -67,27 +67,43 @@ def _merge_and_inject_headers(
     tid = config.resolve_trace_id()
     hdr = config.propagate_trace_header
     hdr_lower_b = (config.propagate_trace_header_lower or "").encode("latin-1") if hdr else b""
+    existing = ""
+    has_tp = False
+    has_ts = False
+    for k, v in combined_raw:
+        kl = k.lower()
+        if hdr and not existing and kl == hdr_lower_b:
+            existing = v.decode("latin-1", errors="replace")
+        elif kl == b"traceparent":
+            has_tp = True
+        elif kl == b"tracestate":
+            has_ts = True
 
+    to_add: list[tuple[str, str]] = []
     if hdr:
-        existing = next(
-            (v.decode("latin-1", errors="replace") for k, v in combined_raw if k.lower() == hdr_lower_b),
-            "",
-        )
         if existing:
-            return headers, combined_raw, tid or existing
-        if tid:
-            if headers is None:
-                out_headers: Any = {hdr: tid}
-            elif hasattr(headers, "items"):
-                out_headers = dict(headers.items())
-                out_headers[hdr] = tid
-            else:
-                out_headers = list(headers)
-                out_headers.append((hdr, tid))
-            combined_raw.append((hdr.encode("latin-1"), tid.encode("latin-1")))
-            return out_headers, combined_raw, tid
+            tid = tid or existing
+        elif tid:
+            to_add.append((hdr, tid))
+    tid, extra = config.outbound_w3c_headers(
+        tid, has_traceparent=has_tp, has_tracestate=has_ts
+    )
+    to_add.extend(extra)
+    if not to_add:
+        return headers, combined_raw, tid
 
-    return headers, combined_raw, tid
+    if headers is None:
+        out_headers: Any = dict(to_add)
+    elif hasattr(headers, "items"):
+        out_headers = dict(headers.items())
+        for k, v in to_add:
+            out_headers[k] = v
+    else:
+        out_headers = list(headers)
+        out_headers.extend(to_add)
+    for k, v in to_add:
+        combined_raw.append((k.encode("latin-1"), v.encode("latin-1")))
+    return out_headers, combined_raw, tid
 
 
 def _header_get_ci_raw(raw_headers: list[tuple[bytes, bytes]], name_lower: bytes) -> str:

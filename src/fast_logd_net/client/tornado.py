@@ -53,20 +53,35 @@ def _extract_request_meta(
         req_raw = headers_to_raw_pairs(headers_obj)
         tid = config.resolve_trace_id()
         hdr = config.propagate_trace_header
+        hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1") if hdr else b""
+        existing = ""
+        has_tp = False
+        has_ts = False
+        for k, v in req_raw:
+            kl = k.lower()
+            if hdr and not existing and kl == hdr_lower_b:
+                existing = v.decode("latin-1", errors="replace")
+            elif kl == b"traceparent":
+                has_tp = True
+            elif kl == b"tracestate":
+                has_ts = True
+        to_add: list[tuple[str, str]] = []
         if hdr:
-            hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1")
-            existing = next(
-                (v.decode("latin-1", errors="replace") for k, v in req_raw if k.lower() == hdr_lower_b),
-                "",
-            )
             if existing:
                 tid = tid or existing
             elif tid:
-                if headers_obj is None:
-                    headers_obj = _HTTPHeaders() if _HTTPHeaders is not None else {}
-                    request.headers = headers_obj
-                headers_obj[hdr] = tid
-                req_raw.append((hdr.encode("latin-1"), tid.encode("latin-1")))
+                to_add.append((hdr, tid))
+        tid, extra = config.outbound_w3c_headers(
+            tid, has_traceparent=has_tp, has_tracestate=has_ts
+        )
+        to_add.extend(extra)
+        if to_add:
+            if headers_obj is None:
+                headers_obj = _HTTPHeaders() if _HTTPHeaders is not None else {}
+                request.headers = headers_obj
+            for k, v in to_add:
+                headers_obj[k] = v
+                req_raw.append((k.encode("latin-1"), v.encode("latin-1")))
         return request, kwargs, method, url, tid, req_raw, body
 
     url = str(request)
@@ -77,26 +92,43 @@ def _extract_request_meta(
     tid = config.resolve_trace_id()
     hdr = config.propagate_trace_header
     out_kwargs = kwargs
+    hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1") if hdr else b""
+    existing = ""
+    has_tp = False
+    has_ts = False
+    for k, v in req_raw:
+        kl = k.lower()
+        if hdr and not existing and kl == hdr_lower_b:
+            existing = v.decode("latin-1", errors="replace")
+        elif kl == b"traceparent":
+            has_tp = True
+        elif kl == b"tracestate":
+            has_ts = True
+    to_add = []
     if hdr:
-        hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1")
-        existing = next(
-            (v.decode("latin-1", errors="replace") for k, v in req_raw if k.lower() == hdr_lower_b),
-            "",
-        )
         if existing:
             tid = tid or existing
         elif tid:
-            out_kwargs = dict(kwargs)
-            if headers_obj is None:
-                new_headers: Any = {hdr: tid}
-            elif hasattr(headers_obj, "copy"):
-                new_headers = headers_obj.copy()
-                new_headers[hdr] = tid
-            else:
-                new_headers = dict(headers_obj)
-                new_headers[hdr] = tid
-            out_kwargs["headers"] = new_headers
-            req_raw.append((hdr.encode("latin-1"), tid.encode("latin-1")))
+            to_add.append((hdr, tid))
+    tid, extra = config.outbound_w3c_headers(
+        tid, has_traceparent=has_tp, has_tracestate=has_ts
+    )
+    to_add.extend(extra)
+    if to_add:
+        out_kwargs = dict(kwargs)
+        if headers_obj is None:
+            new_headers: Any = dict(to_add)
+        elif hasattr(headers_obj, "copy"):
+            new_headers = headers_obj.copy()
+            for k, v in to_add:
+                new_headers[k] = v
+        else:
+            new_headers = dict(headers_obj)
+            for k, v in to_add:
+                new_headers[k] = v
+        out_kwargs["headers"] = new_headers
+        for k, v in to_add:
+            req_raw.append((k.encode("latin-1"), v.encode("latin-1")))
     return request, out_kwargs, method, url, tid, req_raw, body
 
 

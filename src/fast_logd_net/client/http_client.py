@@ -51,17 +51,30 @@ def _inject_trace_header(
     req_raw = headers_to_raw_pairs(copied)
     tid = config.resolve_trace_id()
     hdr = config.propagate_trace_header
+    hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1") if hdr else b""
+    existing = ""
+    has_tp = False
+    has_ts = False
+    for k, v in req_raw:
+        kl = k.lower()
+        if hdr and not existing and kl == hdr_lower_b:
+            existing = v.decode("latin-1", errors="replace")
+        elif kl == b"traceparent":
+            has_tp = True
+        elif kl == b"tracestate":
+            has_ts = True
     if hdr:
-        hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1")
-        existing = next(
-            (v.decode("latin-1", errors="replace") for k, v in req_raw if k.lower() == hdr_lower_b),
-            "",
-        )
         if existing:
-            return copied, req_raw, tid or existing
-        if tid:
+            tid = tid or existing
+        elif tid:
             copied[hdr] = tid
             req_raw.append((hdr.encode("latin-1"), tid.encode("latin-1")))
+    tid, extra = config.outbound_w3c_headers(
+        tid, has_traceparent=has_tp, has_tracestate=has_ts
+    )
+    for k, v in extra:
+        copied[k] = v
+        req_raw.append((k.encode("latin-1"), v.encode("latin-1")))
     return copied, req_raw, tid
 
 

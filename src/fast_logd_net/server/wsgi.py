@@ -178,6 +178,12 @@ class WSGIAccessLogMiddleware:
         exclude_prefixes: Iterable[str] = (),
         trust_proxy_headers: bool = False,
         clean_traceback: bool = True,
+        w3c_trace_context: bool = True,
+        generate_w3c_trace: bool = False,
+        sample_rate: float = 1.0,
+        always_log_errors: bool = True,
+        always_log_slow: bool = True,
+        respect_trace_sampled: bool = False,
         route_getter: Optional[RouteGetter] = None,
     ) -> None:
         self.app = app
@@ -203,6 +209,12 @@ class WSGIAccessLogMiddleware:
             exclude_prefixes=exclude_prefixes,
             trust_proxy_headers=trust_proxy_headers,
             clean_traceback=clean_traceback,
+            w3c_trace_context=w3c_trace_context,
+            generate_w3c_trace=generate_w3c_trace,
+            sample_rate=sample_rate,
+            always_log_errors=always_log_errors,
+            always_log_slow=always_log_slow,
+            respect_trace_sampled=respect_trace_sampled,
         )
         self._route_getter = route_getter
 
@@ -221,10 +233,12 @@ class WSGIAccessLogMiddleware:
         except (TypeError, ValueError):
             remote_port = 0
 
-        trace_id, client_ip, client_port, content_type_raw = cfg.resolve_request_meta(
-            raw_headers, default_ip=remote_addr, default_port=remote_port
+        trace_id, client_ip, client_port, content_type_raw, trace_ctx = (
+            cfg.resolve_request_meta_with_trace(
+                raw_headers, default_ip=remote_addr, default_port=remote_port
+            )
         )
-        token: Token[str] = cfg.trace_id_var.set(trace_id)
+        tokens = cfg.bind_trace(trace_id, trace_ctx)
         method = str(environ.get("REQUEST_METHOD") or "GET").upper()
         query_raw = str(environ.get("QUERY_STRING") or "")
 
@@ -262,6 +276,9 @@ class WSGIAccessLogMiddleware:
             if hdr_name and hdr_lower:
                 if not any(hk.lower() == hdr_lower for hk, _ in headers_out):
                     headers_out.append((hdr_name, trace_id))
+            if cfg.w3c_trace_context and trace_ctx is not None:
+                if not any(hk.lower() == "traceparent" for hk, _ in headers_out):
+                    headers_out.append(("traceparent", trace_ctx.to_traceparent()))
 
             if cfg.wants_response_headers:
                 resp_raw_headers = [
@@ -314,12 +331,10 @@ class WSGIAccessLogMiddleware:
                     req_body_buf=req_body_buf,
                     resp_body_buf=resp_body_buf,
                     exc_text=exc_text,
+                    trace_ctx=trace_ctx,
                 )
             finally:
-                try:
-                    cfg.trace_id_var.reset(token)
-                except ValueError:
-                    pass
+                cfg.reset_trace(tokens)
 
         try:
             app_iter = self.app(environ, _wrapped_start_response)
@@ -389,6 +404,12 @@ def instrument_wsgi(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
     route_getter: Optional[RouteGetter] = None,
 ) -> WSGIAccessLogMiddleware:
     """Wrap any PEP 3333 WSGI callable with `WSGIAccessLogMiddleware` and optional `fast-logd` setup.
@@ -443,6 +464,12 @@ def instrument_wsgi(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
         route_getter=route_getter,
     )
 
@@ -490,6 +517,12 @@ def instrument_flask(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
 ) -> fast_logd.LogClient:
     """One-line instrumentation for Flask applications with automatic `url_rule` route capture."""
     active_client = maybe_configure_fast_logd(
@@ -552,6 +585,12 @@ def instrument_flask(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
     )
 
     if auto_close_on_shutdown:

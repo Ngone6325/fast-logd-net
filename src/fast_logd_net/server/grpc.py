@@ -50,26 +50,33 @@ def _append_trace_metadata(
     metadata: Any,
     hdr_name: Optional[str],
     trace_id: str,
+    trace_ctx: Any = None,
 ) -> tuple[Any, bool]:
-    if not hdr_name or not trace_id:
-        return metadata, False
     items = list(metadata) if metadata else []
-    hdr_lower = hdr_name.lower()
-    for k, _v in items:
-        ks = k.decode("latin-1", errors="replace") if isinstance(k, bytes) else str(k)
-        if ks.lower() == hdr_lower:
-            return tuple(items), True
-    items.append((hdr_lower, trace_id))
-    return tuple(items), True
+    existing_keys = {
+        (k.decode("latin-1", errors="replace") if isinstance(k, bytes) else str(k)).lower()
+        for k, _v in items
+    }
+    injected = False
+    if hdr_name and trace_id:
+        hdr_lower = hdr_name.lower()
+        if hdr_lower not in existing_keys:
+            items.append((hdr_lower, trace_id))
+        injected = True
+    if trace_ctx is not None and "traceparent" not in existing_keys:
+        items.append(("traceparent", trace_ctx.to_traceparent()))
+        injected = True
+    return tuple(items), injected
 
 
 class _SyncContextProxy:
     """Proxy capturing outgoing initial/trailing metadata and injecting `x-request-id` once."""
 
-    def __init__(self, ctx: Any, cfg: GRPCAuditConfig, trace_id: str) -> None:
+    def __init__(self, ctx: Any, cfg: GRPCAuditConfig, trace_id: str, trace_ctx: Any = None) -> None:
         self._ctx = ctx
         self._cfg = cfg
         self._trace_id = trace_id
+        self._trace_ctx = trace_ctx if cfg.w3c_trace_context else None
         self.initial_metadata: list[tuple[bytes, bytes]] = []
         self.trailing_metadata: list[tuple[bytes, bytes]] = []
         self.trace_injected = False
@@ -78,7 +85,7 @@ class _SyncContextProxy:
 
     def send_initial_metadata(self, initial_metadata: Any) -> Any:
         merged, injected = _append_trace_metadata(
-            initial_metadata, self._cfg.propagate_trace_header, self._trace_id
+            initial_metadata, self._cfg.propagate_trace_header, self._trace_id, self._trace_ctx
         )
         if injected:
             self.trace_injected = True
@@ -89,7 +96,7 @@ class _SyncContextProxy:
     def set_trailing_metadata(self, trailing_metadata: Any) -> Any:
         if not self.trace_injected:
             merged, injected = _append_trace_metadata(
-                trailing_metadata, self._cfg.propagate_trace_header, self._trace_id
+                trailing_metadata, self._cfg.propagate_trace_header, self._trace_id, self._trace_ctx
             )
             if injected:
                 self.trace_injected = True
@@ -112,7 +119,9 @@ class _SyncContextProxy:
         return self._ctx.abort_with_status(status)
 
     def ensure_trace_trailing(self) -> None:
-        if not self.trace_injected and self._cfg.propagate_trace_header and self._trace_id:
+        if not self.trace_injected and (
+            (self._cfg.propagate_trace_header and self._trace_id) or self._trace_ctx is not None
+        ):
             try:
                 self.set_trailing_metadata(())
             except Exception:
@@ -145,7 +154,7 @@ class _AsyncContextProxy(_SyncContextProxy):
 
     async def send_initial_metadata(self, initial_metadata: Any) -> Any:
         merged, injected = _append_trace_metadata(
-            initial_metadata, self._cfg.propagate_trace_header, self._trace_id
+            initial_metadata, self._cfg.propagate_trace_header, self._trace_id, self._trace_ctx
         )
         if injected:
             self.trace_injected = True
@@ -158,7 +167,7 @@ class _AsyncContextProxy(_SyncContextProxy):
         self.aborted_details = details or None
         if not self.trace_injected:
             merged, injected = _append_trace_metadata(
-                trailing_metadata, self._cfg.propagate_trace_header, self._trace_id
+                trailing_metadata, self._cfg.propagate_trace_header, self._trace_id, self._trace_ctx
             )
             if injected:
                 self.trace_injected = True
@@ -216,15 +225,15 @@ class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
         raw_inv_meta = normalize_grpc_metadata(handler_call_details.invocation_metadata)
 
         def _prepare(context: Any) -> tuple[_SyncContextProxy, str, Any, str]:
-            trace_id = cfg.resolve_incoming_trace_id(raw_inv_meta)
-            token = cfg.trace_id_var.set(trace_id)
-            proxy = _SyncContextProxy(context, cfg, trace_id)
+            trace_id, trace_ctx = cfg.resolve_incoming_trace(raw_inv_meta)
+            tokens = cfg.bind_trace(trace_id, trace_ctx)
+            proxy = _SyncContextProxy(context, cfg, trace_id, trace_ctx)
             peer = ""
             try:
                 peer = str(context.peer() or "")
             except Exception:
                 pass
-            return proxy, trace_id, token, peer
+            return proxy, trace_id, tokens, peer
 
         req_deser = handler.request_deserializer
         resp_ser = handler.response_serializer
@@ -280,7 +289,7 @@ class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_uu, _AUDIT_ATTR, True)
             return grpc_mod.unary_unary_rpc_method_handler(
@@ -335,7 +344,7 @@ class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_us, _AUDIT_ATTR, True)
             return grpc_mod.unary_stream_rpc_method_handler(
@@ -396,7 +405,7 @@ class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_su, _AUDIT_ATTR, True)
             return grpc_mod.stream_unary_rpc_method_handler(
@@ -454,7 +463,7 @@ class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_ss, _AUDIT_ATTR, True)
             return grpc_mod.stream_stream_rpc_method_handler(
@@ -490,15 +499,15 @@ class AsyncGRPCAccessLogInterceptor(_AsyncServerBase):  # type: ignore[misc]
         raw_inv_meta = normalize_grpc_metadata(handler_call_details.invocation_metadata)
 
         def _prepare(context: Any) -> tuple[_AsyncContextProxy, str, Any, str]:
-            trace_id = cfg.resolve_incoming_trace_id(raw_inv_meta)
-            token = cfg.trace_id_var.set(trace_id)
-            proxy = _AsyncContextProxy(context, cfg, trace_id)
+            trace_id, trace_ctx = cfg.resolve_incoming_trace(raw_inv_meta)
+            tokens = cfg.bind_trace(trace_id, trace_ctx)
+            proxy = _AsyncContextProxy(context, cfg, trace_id, trace_ctx)
             peer = ""
             try:
                 peer = str(context.peer() or "")
             except Exception:
                 pass
-            return proxy, trace_id, token, peer
+            return proxy, trace_id, tokens, peer
 
         req_deser = handler.request_deserializer
         resp_ser = handler.response_serializer
@@ -554,7 +563,7 @@ class AsyncGRPCAccessLogInterceptor(_AsyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_uu, _AUDIT_ATTR, True)
             return grpc_mod.unary_unary_rpc_method_handler(
@@ -609,7 +618,7 @@ class AsyncGRPCAccessLogInterceptor(_AsyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_us, _AUDIT_ATTR, True)
             return grpc_mod.unary_stream_rpc_method_handler(
@@ -670,7 +679,7 @@ class AsyncGRPCAccessLogInterceptor(_AsyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_su, _AUDIT_ATTR, True)
             return grpc_mod.stream_unary_rpc_method_handler(
@@ -728,7 +737,7 @@ class AsyncGRPCAccessLogInterceptor(_AsyncServerBase):  # type: ignore[misc]
                         exc_text=exc_text,
                         status_details=proxy.resolved_details(),
                     )
-                    cfg.trace_id_var.reset(token)
+                    cfg.reset_trace(token)
 
             setattr(_wrapped_ss, _AUDIT_ATTR, True)
             return grpc_mod.stream_stream_rpc_method_handler(
@@ -776,6 +785,12 @@ def instrument_grpc_server(
     exclude_methods: Iterable[str] = DEFAULT_GRPC_EXCLUDE_METHODS,
     exclude_prefixes: Iterable[str] = (),
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
     config: Optional[GRPCAuditConfig] = None,
 ) -> GRPCAuditConfig:
     """Globally patch `grpc.server` and `grpc.aio.server` to prepend off-GIL audit interceptors."""
@@ -825,6 +840,12 @@ def instrument_grpc_server(
             exclude_methods=exclude_methods,
             exclude_prefixes=exclude_prefixes,
             clean_traceback=clean_traceback,
+            w3c_trace_context=w3c_trace_context,
+            generate_w3c_trace=generate_w3c_trace,
+            sample_rate=sample_rate,
+            always_log_errors=always_log_errors,
+            always_log_slow=always_log_slow,
+            respect_trace_sampled=respect_trace_sampled,
         )
     )
 

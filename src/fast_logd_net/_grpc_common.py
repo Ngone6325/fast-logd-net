@@ -17,6 +17,15 @@ from ._common import (
     normalize_header_selector,
     select_raw_headers,
 )
+from ._trace import (
+    TRACE_CONTEXT,
+    TraceContext,
+    attach_trace_fields,
+    build_inbound_trace_context,
+    normalize_sample_rate,
+    resolve_outbound_w3c_headers,
+    should_emit_audit,
+)
 
 DEFAULT_GRPC_EXCLUDE_METHODS: tuple[str, ...] = (
     "/grpc.health.v1.Health/Check",
@@ -217,6 +226,12 @@ class GRPCAuditConfig:
         exclude_methods: Iterable[str] = DEFAULT_GRPC_EXCLUDE_METHODS,
         exclude_prefixes: Iterable[str] = (),
         clean_traceback: bool = True,
+        w3c_trace_context: bool = True,
+        generate_w3c_trace: bool = False,
+        sample_rate: float = 1.0,
+        always_log_errors: bool = True,
+        always_log_slow: bool = True,
+        respect_trace_sampled: bool = False,
     ) -> None:
         self.explicit_client = client
         self.logger_name = logger_name
@@ -254,6 +269,12 @@ class GRPCAuditConfig:
         self.exclude_methods: frozenset[str] = frozenset(exclude_methods)
         self.exclude_prefixes: tuple[str, ...] = tuple(exclude_prefixes)
         self.clean_traceback = clean_traceback
+        self.w3c_trace_context = w3c_trace_context
+        self.generate_w3c_trace = generate_w3c_trace
+        self.sample_rate = normalize_sample_rate(sample_rate)
+        self.always_log_errors = always_log_errors
+        self.always_log_slow = always_log_slow
+        self.respect_trace_sampled = respect_trace_sampled
 
     @classmethod
     def coerce(
@@ -286,12 +307,58 @@ class GRPCAuditConfig:
         )
 
     def resolve_incoming_trace_id(self, raw_meta: Sequence[tuple[bytes, bytes]]) -> str:
+        trace_id, _trace_ctx = self.resolve_incoming_trace(raw_meta)
+        return trace_id
+
+    def resolve_incoming_trace(
+        self, raw_meta: Sequence[tuple[bytes, bytes]]
+    ) -> tuple[str, Optional[TraceContext]]:
+        incoming_tid: Optional[str] = None
+        traceparent_raw: Optional[str] = None
+        tracestate_raw: Optional[str] = None
         for k, v in raw_meta:
-            if k.lower() in self.trace_id_headers_bytes:
+            kl = k.lower()
+            if incoming_tid is None and kl in self.trace_id_headers_bytes:
                 decoded = v.decode("latin-1", errors="replace").strip()
                 if decoded:
-                    return decoded
-        return fast_logd.next_trace_id()
+                    incoming_tid = decoded
+            elif self.w3c_trace_context and kl == b"traceparent" and traceparent_raw is None:
+                traceparent_raw = v.decode("latin-1", errors="replace")
+            elif self.w3c_trace_context and kl == b"tracestate" and tracestate_raw is None:
+                tracestate_raw = v.decode("latin-1", errors="replace")
+        trace_ctx = build_inbound_trace_context(
+            w3c_enabled=self.w3c_trace_context,
+            generate_w3c=self.generate_w3c_trace,
+            traceparent_raw=traceparent_raw,
+            tracestate_raw=tracestate_raw,
+            sample_rate=self.sample_rate,
+        )
+        trace_id = (
+            incoming_tid
+            or (trace_ctx.trace_id if trace_ctx is not None else None)
+            or fast_logd.next_trace_id()
+        )
+        return trace_id, trace_ctx
+
+    def bind_trace(self, trace_id: str, trace_ctx: Optional[TraceContext]) -> tuple[Any, Any]:
+        tid_token = self.trace_id_var.set(trace_id)
+        ctx_token = TRACE_CONTEXT.set(trace_ctx) if trace_ctx is not None else None
+        return (tid_token, ctx_token)
+
+    def reset_trace(self, tokens: Any) -> None:
+        if tokens is None:
+            return
+        tid_token, ctx_token = tokens
+        if ctx_token is not None:
+            try:
+                TRACE_CONTEXT.reset(ctx_token)
+            except ValueError:
+                pass
+        if tid_token is not None:
+            try:
+                self.trace_id_var.reset(tid_token)
+            except ValueError:
+                pass
 
     def resolve_outgoing_trace_id(self, raw_meta: Sequence[tuple[bytes, bytes]]) -> tuple[str, bool]:
         """Return `(trace_id, already_present_in_metadata)`."""
@@ -306,6 +373,31 @@ class GRPCAuditConfig:
         if not tid and self.generate_trace_id_if_missing:
             tid = fast_logd.next_trace_id()
         return (tid, False)
+
+    def outbound_w3c_metadata(
+        self,
+        raw_meta: Sequence[tuple[bytes, bytes]],
+        trace_id: str,
+    ) -> tuple[str, list[tuple[str, str]]]:
+        """Return `(effective_trace_id, w3c_metadata_pairs)` for an outgoing gRPC call."""
+        has_tp = False
+        has_ts = False
+        for k, _v in raw_meta:
+            kl = k.lower()
+            if kl == b"traceparent":
+                has_tp = True
+            elif kl == b"tracestate":
+                has_ts = True
+        ctx, extra = resolve_outbound_w3c_headers(
+            w3c_enabled=self.w3c_trace_context,
+            generate_w3c=self.generate_w3c_trace,
+            sample_rate=self.sample_rate,
+            has_traceparent=has_tp,
+            has_tracestate=has_ts,
+        )
+        if not trace_id and ctx is not None:
+            trace_id = ctx.trace_id
+        return (trace_id, extra)
 
     def emit(
         self,
@@ -334,6 +426,19 @@ class GRPCAuditConfig:
         duration_ms = round(duration_ms, 3)
         status_name, status_num = status_info_from_code(status_code)
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
+        is_error = status_name != "OK" or exc is not None or exc_text is not None
+        trace_ctx: Optional[TraceContext] = TRACE_CONTEXT.get() if self.w3c_trace_context else None
+        if not should_emit_audit(
+            sample_rate=self.sample_rate,
+            always_log_errors=self.always_log_errors,
+            always_log_slow=self.always_log_slow,
+            respect_trace_sampled=self.respect_trace_sampled,
+            trace_id=trace_id,
+            trace_ctx=trace_ctx,
+            is_error=is_error,
+            is_slow=is_slow,
+        ):
+            return
 
         if status_name == "OK" and exc is None and exc_text is None:
             levelno, levelname = (30, "WARNING") if is_slow else (20, "INFO")
@@ -377,6 +482,7 @@ class GRPCAuditConfig:
             fields["response_stream_count"] = response_msg_count
         if exc is not None:
             fields["error_type"] = type(exc).__name__
+        attach_trace_fields(fields, trace_id, trace_ctx)
 
         if request_payload_omitted:
             fields["request_body_omitted"] = request_payload_omitted

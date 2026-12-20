@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fast-logd-net"
-version = "0.5.1"
-description = "Inbound web (ASGI/WSGI/aiohttp.web/Tornado/Sanic) & outbound HTTP (11 clients) audit logging powered by fast-logd off-GIL redaction"
+version = "0.6.0"
+description = "Inbound web/gRPC (ASGI/WSGI/aiohttp.web/Tornado/Sanic/gRPC) & outbound HTTP/gRPC (11 HTTP clients + gRPC) audit logging with W3C Trace Context, sampling, and fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10,<3.16"

@@ -45,12 +45,15 @@ def _inject_response_trace_header(
     response: Any,
     cfg: InboundAuditConfig,
     trace_id: str,
+    trace_ctx: Any = None,
 ) -> None:
-    hdr_name = cfg.response_trace_header
-    if not hdr_name or not hasattr(response, "headers"):
+    if not hasattr(response, "headers"):
         return
-    if hdr_name not in response.headers:
+    hdr_name = cfg.response_trace_header
+    if hdr_name and hdr_name not in response.headers:
         response.headers[hdr_name] = trace_id
+    if cfg.w3c_trace_context and trace_ctx is not None and "traceparent" not in response.headers:
+        response.headers["traceparent"] = trace_ctx.to_traceparent()
 
 
 def _capture_response_body(
@@ -100,6 +103,12 @@ def create_aiohttp_web_middleware(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
 ) -> Callable[[Any, Callable[[Any], Awaitable[Any]]], Awaitable[Any]]:
     """Create an `aiohttp.web` middleware function backed by `fast-logd` off-GIL workers."""
     web_mod = _require_aiohttp_web()
@@ -125,6 +134,12 @@ def create_aiohttp_web_middleware(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
     )
 
     @web_mod.middleware
@@ -137,10 +152,12 @@ def create_aiohttp_web_middleware(
 
         raw_headers = headers_to_raw_pairs(request.headers)
         client_ip_default = str(request.remote or "unknown")
-        trace_id, client_ip, client_port, content_type_raw = cfg.resolve_request_meta(
-            raw_headers, default_ip=client_ip_default, default_port=0
+        trace_id, client_ip, client_port, content_type_raw, trace_ctx = (
+            cfg.resolve_request_meta_with_trace(
+                raw_headers, default_ip=client_ip_default, default_port=0
+            )
         )
-        token = cfg.trace_id_var.set(trace_id)
+        tokens = cfg.bind_trace(trace_id, trace_ctx)
 
         method = str(request.method or "GET").upper()
         query_raw = str(request.query_string or "")
@@ -182,7 +199,7 @@ def create_aiohttp_web_middleware(
         try:
             response = await handler(request)
         except web_mod.HTTPException as http_exc:
-            _inject_response_trace_header(http_exc, cfg, trace_id)
+            _inject_response_trace_header(http_exc, cfg, trace_id, trace_ctx)
             status_code = int(http_exc.status)
             if cfg.wants_response_headers:
                 resp_raw_headers = headers_to_raw_pairs(http_exc.headers)
@@ -193,7 +210,7 @@ def create_aiohttp_web_middleware(
             exc_text = fast_logd.format_exc_info(exc, clean_traceback=cfg.clean_traceback)
             raise
         else:
-            _inject_response_trace_header(response, cfg, trace_id)
+            _inject_response_trace_header(response, cfg, trace_id, trace_ctx)
             status_code = int(getattr(response, "status", 200))
             if cfg.wants_response_headers:
                 resp_raw_headers = headers_to_raw_pairs(response.headers)
@@ -218,8 +235,9 @@ def create_aiohttp_web_middleware(
                 resp_body=resp_body,
                 resp_body_omitted=resp_body_omitted,
                 exc_text=exc_text,
+                trace_ctx=trace_ctx,
             )
-            cfg.trace_id_var.reset(token)
+            cfg.reset_trace(tokens)
 
     return _fast_logd_aiohttp_middleware
 
@@ -267,6 +285,12 @@ def instrument_aiohttp_web(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
 ) -> fast_logd.LogClient:
     """Attach `fast-logd` audit middleware and cleanup flush hook to an `aiohttp.web.Application`."""
     _require_aiohttp_web()
@@ -315,6 +339,12 @@ def instrument_aiohttp_web(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
     )
     app.middlewares.insert(0, mw)
 

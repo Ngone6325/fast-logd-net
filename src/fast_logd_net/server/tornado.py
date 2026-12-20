@@ -75,24 +75,34 @@ def _begin_handler_state(handler: Any, cfg: InboundAuditConfig) -> dict[str, Any
 
     raw_headers = headers_to_raw_pairs(getattr(request, "headers", None))
     remote_ip = str(getattr(request, "remote_ip", None) or "unknown")
-    trace_id, client_ip, _port, _ct = cfg.resolve_request_meta(
+    trace_id, client_ip, _port, _ct, trace_ctx = cfg.resolve_request_meta_with_trace(
         raw_headers, default_ip=remote_ip, default_port=0
     )
-    token = cfg.trace_id_var.set(trace_id)
+    tokens = cfg.bind_trace(trace_id, trace_ctx)
 
     state["raw_headers"] = raw_headers
     state["trace_id"] = trace_id
+    state["trace_ctx"] = trace_ctx
     state["client_ip"] = client_ip
-    state["token"] = token
+    state["token"] = tokens
     if cfg.log_response_body:
         state["resp_buf"] = BoundedBodyBuffer(cfg.max_response_body_bytes, cfg.redact_sensitive)
 
     hdr_name = cfg.response_trace_header
-    if hdr_name and hasattr(handler, "set_header"):
+    if hasattr(handler, "set_header"):
         resp_headers = getattr(handler, "_headers", None)
-        if resp_headers is None or hdr_name not in resp_headers:
+        if hdr_name and (resp_headers is None or hdr_name not in resp_headers):
             try:
                 handler.set_header(hdr_name, trace_id)
+            except Exception:
+                pass
+        if (
+            cfg.w3c_trace_context
+            and trace_ctx is not None
+            and (resp_headers is None or "traceparent" not in resp_headers)
+        ):
+            try:
+                handler.set_header("traceparent", trace_ctx.to_traceparent())
             except Exception:
                 pass
     return state
@@ -195,13 +205,10 @@ def _emit_handler_state(handler: Any, cfg: InboundAuditConfig) -> None:
             req_body_omitted=req_body_omitted,
             resp_body_buf=resp_body_buf,
             exc_text=state.get("exc_text"),
+            trace_ctx=state.get("trace_ctx"),
         )
     finally:
-        if token is not None:
-            try:
-                cfg.trace_id_var.reset(token)
-            except ValueError:
-                pass
+        cfg.reset_trace(token)
 
 
 def _ensure_handler_hooks() -> None:
@@ -340,6 +347,12 @@ def instrument_tornado(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
 ) -> fast_logd.LogClient:
     """Instrument a `tornado.web.Application` with off-GIL auditing and silenced default access logs."""
     _require_tornado_web()
@@ -388,6 +401,12 @@ def instrument_tornado(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
     )
     _APP_CONFIGS[app] = cfg
     app.settings["log_function"] = _noop_log_function

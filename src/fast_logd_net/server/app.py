@@ -71,6 +71,12 @@ def instrument_app(
     exclude_prefixes: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
+    w3c_trace_context: bool = True,
+    generate_w3c_trace: bool = False,
+    sample_rate: float = 1.0,
+    always_log_errors: bool = True,
+    always_log_slow: bool = True,
+    respect_trace_sampled: bool = False,
 ) -> fast_logd.LogClient:
     """Attach `ASGIAccessLogMiddleware` and graceful `fast-logd` shutdown hooks to a Starlette/FastAPI app.
 
@@ -140,6 +146,12 @@ def instrument_app(
         exclude_prefixes=exclude_prefixes,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
+        w3c_trace_context=w3c_trace_context,
+        generate_w3c_trace=generate_w3c_trace,
+        sample_rate=sample_rate,
+        always_log_errors=always_log_errors,
+        always_log_slow=always_log_slow,
+        respect_trace_sampled=respect_trace_sampled,
     )
 
     if auto_close_on_shutdown and hasattr(app, "router") and hasattr(app.router, "lifespan_context"):

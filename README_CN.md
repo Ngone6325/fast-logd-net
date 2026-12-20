@@ -435,6 +435,9 @@ instrument_starlette(
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | 慢请求升 `WARNING`（标记 `slow=true`）；`4xx` 记 `WARNING` |
 | `exclude_paths` / `exclude_prefixes` | `()` | 精确或前缀忽略探针/静态路径 |
 | `trust_proxy_headers` / `clean_traceback` | `False` / `True` | 信任 `X-Forwarded-For`/`X-Real-IP`；500 折叠框架堆栈 |
+| `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | 解析与透传 W3C `traceparent`/`tracestate`（出站自动生成子 `span_id`，入站自动回写）；可选在缺失时生成根链路 |
+| `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | 基于 BLAKE2b 的确定性 `trace_id` 采样 `[0.0, 1.0]`，默认全量保留异常与慢请求 |
+| `respect_trace_sampled` | `False` | 是否对正常请求尊重上游 `traceparent` 未采样标记（`00`） |
 
 ### 出站审计（`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`）
 
@@ -450,6 +453,10 @@ instrument_starlette(
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | 下游慢接口告警与 `4xx` 级别控制 |
 | `exclude_hosts` / `exclude_url_prefixes` | `()` | 忽略指定主机（如注册中心、健康探针）或 URL 前缀 |
 | `suppress_httpx_logger`（仅 `instrument_httpx`） | `True` | 自动将 `httpx` 原生 logger 提升至 `WARNING`，避免重复记录与明文 URL 泄露 |
+| `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | 透传子 span `traceparent`/`tracestate`；可选在无上游上下文时生成根 W3C 链路 |
+| `sample_rate` / `always_log_errors` / `always_log_slow` / `respect_trace_sampled` | `1.0` / `True` / `True` / `False` | 跨入站/出站/gRPC 一致的确定性 `trace_id` 采样策略 |
+
+> **说明（W3C Trace Context + 采样策略）**：上述 6 个参数在全部入站（ASGI、WSGI、`aiohttp.web`、Tornado、Sanic、gRPC）与出站（11 个 HTTP 客户端 + gRPC）适配器中行为完全一致。当请求携带 `traceparent` 且无 `X-Request-ID` 时，日志 `trace_id` 直接取 32 位 W3C Trace ID，JSONL 附带 `span_id`、`parent_span_id`、`trace_flags` 及可选 `tracestate`；若同时存在 `X-Request-ID`，`trace_id` 保持 `X-Request-ID`，W3C Trace ID 记录在 `w3c_trace_id` 字段中。
 
 ---
 

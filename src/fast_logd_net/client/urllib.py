@@ -59,18 +59,32 @@ def _inject_trace_header_urllib(
         raw_req_headers = headers_to_raw_pairs(req.header_items())
         tid = config.resolve_trace_id()
         hdr = config.propagate_trace_header
+        has_tp = False
+        has_ts = False
+        hdr_lower_b = (config.propagate_trace_header_lower or hdr.lower()).encode("latin-1") if hdr else b""
+        existing = ""
+        for k, v in raw_req_headers:
+            kl = k.lower()
+            if hdr and not existing and kl == hdr_lower_b:
+                existing = v.decode("latin-1", errors="replace")
+            elif kl == b"traceparent":
+                has_tp = True
+            elif kl == b"tracestate":
+                has_ts = True
         if hdr:
-            hdr_lower = config.propagate_trace_header_lower or hdr.lower()
-            existing = next(
-                (v.decode("latin-1", errors="replace") for k, v in raw_req_headers if k.lower() == hdr_lower),
-                "",
-            )
             if existing:
                 tid = tid or existing
             elif tid:
                 req.add_header(hdr, tid)
                 if config.wants_request_headers:
                     raw_req_headers.append((hdr.encode("latin-1"), tid.encode("latin-1")))
+        tid, extra = config.outbound_w3c_headers(
+            tid, has_traceparent=has_tp, has_tracestate=has_ts
+        )
+        for k, v in extra:
+            req.add_header(k, v)
+            if config.wants_request_headers:
+                raw_req_headers.append((k.encode("latin-1"), v.encode("latin-1")))
         return (
             req,
             method,
@@ -84,8 +98,16 @@ def _inject_trace_header_urllib(
     method = "POST" if data is not None else "GET"
     tid = config.resolve_trace_id()
     hdr = config.propagate_trace_header
-    if hdr and tid and _is_http_url(url):
-        req = urllib.request.Request(url, data=data, headers={hdr: tid})
+    new_headers: dict[str, str] = {}
+    if hdr and tid:
+        new_headers[hdr] = tid
+    tid, extra = config.outbound_w3c_headers(
+        tid, has_traceparent=False, has_tracestate=False
+    )
+    for k, v in extra:
+        new_headers[k] = v
+    if new_headers and _is_http_url(url):
+        req = urllib.request.Request(url, data=data, headers=new_headers)
         return (req, method, url, tid, headers_to_raw_pairs(req.header_items()), data)
     return (fullurl, method, url, tid, [], data)
 

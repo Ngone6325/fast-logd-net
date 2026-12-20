@@ -89,25 +89,43 @@ def _inject_trace_header(
     config: OutboundAuditConfig,
 ) -> tuple[Any, str]:
     tid = config.resolve_trace_id()
-    hdr = config.propagate_trace_header
-    if not hdr:
-        return headers, tid
-
-    hdr_lower = config.propagate_trace_header_lower or hdr.lower()
     effective = _effective_headers(owner, headers)
-    if effective:
-        for k in effective:
-            if str(k).lower() == hdr_lower:
-                return headers, tid or str(effective[k])
+    to_add: list[tuple[str, str]] = []
 
-    if not tid:
+    hdr = config.propagate_trace_header
+    has_tp = False
+    has_ts = False
+    if effective:
+        hdr_lower = (config.propagate_trace_header_lower or hdr.lower()) if hdr else ""
+        has_hdr = False
+        for k in effective:
+            kl = k.decode("latin-1", errors="replace").lower() if isinstance(k, bytes) else str(k).lower()
+            if hdr and kl == hdr_lower:
+                has_hdr = True
+                if not tid:
+                    tid = str(effective[k])
+            elif kl == "traceparent":
+                has_tp = True
+            elif kl == "tracestate":
+                has_ts = True
+        if hdr and tid and not has_hdr:
+            to_add.append((hdr, tid))
+    elif hdr and tid:
+        to_add.append((hdr, tid))
+
+    tid, extra = config.outbound_w3c_headers(
+        tid, has_traceparent=has_tp, has_tracestate=has_ts
+    )
+    to_add.extend(extra)
+    if not to_add:
         return headers, tid
 
     if effective is None:
-        return {hdr: tid}, tid
+        return dict(to_add), tid
 
     copied = effective.copy() if hasattr(effective, "copy") else dict(effective)
-    copied[hdr] = tid
+    for k, v in to_add:
+        copied[k] = v
     return copied, tid
 
 

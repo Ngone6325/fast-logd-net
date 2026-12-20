@@ -435,6 +435,9 @@ instrument_starlette(
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Escalate slow requests / `4xx` responses to `WARNING` |
 | `exclude_paths` / `exclude_prefixes` | `()` | Exact or prefix paths excluded from access logging |
 | `trust_proxy_headers` / `clean_traceback` | `False` / `True` | Extract client IP from `X-Forwarded-For`; collapse ASGI frames on `500` |
+| `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | Parse/propagate W3C `traceparent`/`tracestate` (child spans outbound, echo inbound); optionally mint a root trace when missing |
+| `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | Deterministic BLAKE2b trace-ID sampling in `[0.0, 1.0]` while keeping errors and slow requests |
+| `respect_trace_sampled` | `False` | Honor upstream W3C `traceparent` unsampled flag (`00`) for normal requests |
 
 ### Outbound (`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`)
 
@@ -450,6 +453,10 @@ instrument_starlette(
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Slow downstream escalation and `4xx` level control |
 | `exclude_hosts` / `exclude_url_prefixes` | `()` | Skip specific hosts (e.g. discovery/heartbeat endpoints) or URL prefixes |
 | `suppress_httpx_logger` (`instrument_httpx` only) | `True` | Raises stdlib `"httpx"` logger to `WARNING` to prevent duplicate unredacted URL logs |
+| `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | Propagate child-span `traceparent`/`tracestate` when active; optionally mint a root W3C trace |
+| `sample_rate` / `always_log_errors` / `always_log_slow` / `respect_trace_sampled` | `1.0` / `True` / `True` / `False` | Deterministic trace-ID sampling (consistent across inbound, outbound, and gRPC hops) |
+
+> **Tip (W3C Trace Context + Sampling)**: All inbound adapters (ASGI, WSGI, `aiohttp.web`, Tornado, Sanic, gRPC) and all outbound adapters (11 HTTP clients + gRPC) share these exact 6 options. When `traceparent` arrives with no `X-Request-ID`, `trace_id` is set to the 32-hex W3C trace ID and JSONL logs include `span_id`, `parent_span_id`, `trace_flags`, and optional `tracestate`. When both `X-Request-ID` and `traceparent` arrive, `trace_id` keeps `X-Request-ID` and W3C ID is recorded under `w3c_trace_id`.
 
 ---
 

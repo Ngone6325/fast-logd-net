@@ -19,6 +19,14 @@ from .._common import (
     redact_url_fast,
     select_raw_headers,
 )
+from .._trace import (
+    TRACE_CONTEXT,
+    TraceContext,
+    attach_trace_fields,
+    normalize_sample_rate,
+    resolve_outbound_w3c_headers,
+    should_emit_audit,
+)
 
 
 class OutboundAuditConfig:
@@ -47,6 +55,12 @@ class OutboundAuditConfig:
         exclude_hosts: Iterable[str] = (),
         exclude_url_prefixes: Iterable[str] = (),
         clean_traceback: bool = True,
+        w3c_trace_context: bool = True,
+        generate_w3c_trace: bool = False,
+        sample_rate: float = 1.0,
+        always_log_errors: bool = True,
+        always_log_slow: bool = True,
+        respect_trace_sampled: bool = False,
     ) -> None:
         self._explicit_client = client
         self.logger_name = logger_name
@@ -93,6 +107,12 @@ class OutboundAuditConfig:
             p.strip() for p in exclude_url_prefixes if p and p.strip()
         )
         self.clean_traceback = clean_traceback
+        self.w3c_trace_context = w3c_trace_context
+        self.generate_w3c_trace = generate_w3c_trace
+        self.sample_rate = normalize_sample_rate(sample_rate)
+        self.always_log_errors = always_log_errors
+        self.always_log_slow = always_log_slow
+        self.respect_trace_sampled = respect_trace_sampled
 
     @classmethod
     def coerce(
@@ -155,6 +175,25 @@ class OutboundAuditConfig:
             tid = fast_logd.next_trace_id()
         return tid
 
+    def outbound_w3c_headers(
+        self,
+        trace_id: str,
+        *,
+        has_traceparent: bool = False,
+        has_tracestate: bool = False,
+    ) -> tuple[str, list[tuple[str, str]]]:
+        """Return `(effective_trace_id, w3c_headers_to_inject)` for an outbound call."""
+        ctx, extra = resolve_outbound_w3c_headers(
+            w3c_enabled=self.w3c_trace_context,
+            generate_w3c=self.generate_w3c_trace,
+            sample_rate=self.sample_rate,
+            has_traceparent=has_traceparent,
+            has_tracestate=has_tracestate,
+        )
+        if not trace_id and ctx is not None:
+            trace_id = ctx.trace_id
+        return (trace_id, extra)
+
     def emit(
         self,
         *,
@@ -175,6 +214,19 @@ class OutboundAuditConfig:
         exc: Optional[BaseException] = None,
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
+        is_error = exc is not None or (status_code is not None and status_code >= 400)
+        trace_ctx: Optional[TraceContext] = TRACE_CONTEXT.get() if self.w3c_trace_context else None
+        if not should_emit_audit(
+            sample_rate=self.sample_rate,
+            always_log_errors=self.always_log_errors,
+            always_log_slow=self.always_log_slow,
+            respect_trace_sampled=self.respect_trace_sampled,
+            trace_id=trace_id,
+            trace_ctx=trace_ctx,
+            is_error=is_error,
+            is_slow=is_slow,
+        ):
+            return
         if exc is not None or (status_code is not None and status_code >= 500):
             levelno, levelname = 40, "ERROR"
         elif is_slow or (self.warn_on_4xx and status_code is not None and status_code >= 400):
@@ -210,6 +262,7 @@ class OutboundAuditConfig:
             fields["slow"] = True
         if exc is not None:
             fields["error_type"] = type(exc).__name__
+        attach_trace_fields(fields, trace_id, trace_ctx)
 
         if request_body_omitted:
             fields["request_body_omitted"] = request_body_omitted

@@ -12,6 +12,15 @@ from ._grpc_common import (
     DEFAULT_GRPC_EXCLUDE_METHODS,
     GRPCAuditConfig,
 )
+from ._trace import (
+    TRACE_CONTEXT,
+    TraceContext,
+    format_traceparent,
+    new_span_id,
+    new_w3c_trace_id,
+    parse_traceparent,
+    should_sample_trace_id,
+)
 from .server import (
     DEFAULT_FASTAPI_EXCLUDE_PATHS,
     DEFAULT_STARLETTE_EXCLUDE_PATHS,
@@ -79,7 +88,7 @@ from .client import (
     uninstrument_urllib3,
 )
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 __all__ = [
     "__version__",
@@ -90,6 +99,14 @@ __all__ = [
     "DEFAULT_REDACT_KEYS",
     "DEFAULT_STARLETTE_EXCLUDE_PATHS",
     "DEFAULT_TRACE_ID_HEADERS",
+    # W3C Trace Context & sampling helpers
+    "TRACE_CONTEXT",
+    "TraceContext",
+    "parse_traceparent",
+    "format_traceparent",
+    "new_w3c_trace_id",
+    "new_span_id",
+    "should_sample_trace_id",
     # Inbound ASGI / WSGI / aiohttp.web / Tornado / Sanic
     "ASGIAccessLogMiddleware",
     "instrument_app",

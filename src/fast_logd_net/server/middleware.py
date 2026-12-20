@@ -32,6 +32,14 @@ from .._common import (
     redact_query_fast,
     select_raw_headers,
 )
+from .._trace import (
+    TRACE_CONTEXT,
+    TraceContext,
+    attach_trace_fields,
+    build_inbound_trace_context,
+    normalize_sample_rate,
+    should_emit_audit,
+)
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -68,6 +76,12 @@ class ASGIAccessLogMiddleware:
         exclude_prefixes: Iterable[str] = (),
         trust_proxy_headers: bool = False,
         clean_traceback: bool = True,
+        w3c_trace_context: bool = True,
+        generate_w3c_trace: bool = False,
+        sample_rate: float = 1.0,
+        always_log_errors: bool = True,
+        always_log_slow: bool = True,
+        respect_trace_sampled: bool = False,
     ) -> None:
         self.app = app
         self._explicit_client = client
@@ -112,6 +126,12 @@ class ASGIAccessLogMiddleware:
         self._exclude_prefixes: tuple[str, ...] = tuple(exclude_prefixes)
         self.trust_proxy_headers = trust_proxy_headers
         self.clean_traceback = clean_traceback
+        self.w3c_trace_context = w3c_trace_context
+        self.generate_w3c_trace = generate_w3c_trace
+        self.sample_rate = normalize_sample_rate(sample_rate)
+        self.always_log_errors = always_log_errors
+        self.always_log_slow = always_log_slow
+        self.respect_trace_sampled = respect_trace_sampled
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -130,6 +150,8 @@ class ASGIAccessLogMiddleware:
         content_type_raw: bytes = b""
         forwarded_for: bytes = b""
         real_ip: bytes = b""
+        traceparent_raw: Optional[str] = None
+        tracestate_raw: Optional[str] = None
 
         for k, v in raw_headers:
             kl = k.lower()
@@ -139,14 +161,30 @@ class ASGIAccessLogMiddleware:
                     incoming_tid = decoded
             elif kl == b"content-type":
                 content_type_raw = v
+            elif self.w3c_trace_context and kl == b"traceparent" and traceparent_raw is None:
+                traceparent_raw = v.decode("latin-1", errors="replace")
+            elif self.w3c_trace_context and kl == b"tracestate" and tracestate_raw is None:
+                tracestate_raw = v.decode("latin-1", errors="replace")
             elif self.trust_proxy_headers:
                 if kl == b"x-forwarded-for" and not forwarded_for:
                     forwarded_for = v
                 elif kl == b"x-real-ip" and not real_ip:
                     real_ip = v
 
-        trace_id = incoming_tid or fast_logd.next_trace_id()
+        trace_ctx = build_inbound_trace_context(
+            w3c_enabled=self.w3c_trace_context,
+            generate_w3c=self.generate_w3c_trace,
+            traceparent_raw=traceparent_raw,
+            tracestate_raw=tracestate_raw,
+            sample_rate=self.sample_rate,
+        )
+        trace_id = (
+            incoming_tid
+            or (trace_ctx.trace_id if trace_ctx is not None else None)
+            or fast_logd.next_trace_id()
+        )
         token = self.trace_id_var.set(trace_id)
+        ctx_token = TRACE_CONTEXT.set(trace_ctx) if trace_ctx is not None else None
 
         method: str = scope.get("method", "GET")
         query_bytes: bytes = scope.get("query_string") or b""
@@ -187,6 +225,11 @@ class ASGIAccessLogMiddleware:
         status_code = 500
         resp_hdr_name = self._response_trace_header_bytes
         trace_id_bytes = trace_id.encode("latin-1") if resp_hdr_name is not None else b""
+        resp_traceparent_bytes = (
+            trace_ctx.to_traceparent().encode("latin-1")
+            if (self.w3c_trace_context and trace_ctx is not None)
+            else b""
+        )
         wants_resp_headers = self._log_all_resp_headers or bool(self._resp_header_whitelist)
         resp_raw_headers: Optional[list[tuple[bytes, bytes]]] = None
         resp_body_buf: Optional[BoundedBodyBuffer] = None
@@ -197,10 +240,17 @@ class ASGIAccessLogMiddleware:
             if msg_type == "http.response.start":
                 status_code = int(message.get("status", 200))
                 headers = list(message.get("headers") or ())
+                modified = False
                 if resp_hdr_name is not None:
                     if not any(hk.lower() == resp_hdr_name for hk, _ in headers):
                         headers.append((resp_hdr_name, trace_id_bytes))
-                        message["headers"] = headers
+                        modified = True
+                if resp_traceparent_bytes:
+                    if not any(hk.lower() == b"traceparent" for hk, _ in headers):
+                        headers.append((b"traceparent", resp_traceparent_bytes))
+                        modified = True
+                if modified:
+                    message["headers"] = headers
                 if wants_resp_headers:
                     resp_raw_headers = headers
                 if self.log_response_body:
@@ -244,7 +294,10 @@ class ASGIAccessLogMiddleware:
                 req_body_buf=req_body_buf,
                 resp_body_buf=resp_body_buf,
                 exc_text=exc_text,
+                trace_ctx=trace_ctx,
             )
+            if ctx_token is not None:
+                TRACE_CONTEXT.reset(ctx_token)
             self.trace_id_var.reset(token)
 
     def _should_tap_content_type(self, content_type_raw: bytes) -> bool:
@@ -281,8 +334,21 @@ class ASGIAccessLogMiddleware:
         req_body_buf: Optional[BoundedBodyBuffer],
         resp_body_buf: Optional[BoundedBodyBuffer],
         exc_text: Optional[str],
+        trace_ctx: Optional[TraceContext] = None,
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
+        is_error = exc_text is not None or status_code >= 400
+        if not should_emit_audit(
+            sample_rate=self.sample_rate,
+            always_log_errors=self.always_log_errors,
+            always_log_slow=self.always_log_slow,
+            respect_trace_sampled=self.respect_trace_sampled,
+            trace_id=trace_id,
+            trace_ctx=trace_ctx,
+            is_error=is_error,
+            is_slow=is_slow,
+        ):
+            return
         if exc_text is not None or status_code >= 500:
             levelno, levelname = 40, "ERROR"
         elif is_slow or (self.warn_on_4xx and status_code >= 400):
@@ -318,6 +384,7 @@ class ASGIAccessLogMiddleware:
             fields["route"] = route_path
         if is_slow:
             fields["slow"] = True
+        attach_trace_fields(fields, trace_id, trace_ctx)
 
         raw_payload: Optional[bytes] = None
         if req_body_buf is not None:

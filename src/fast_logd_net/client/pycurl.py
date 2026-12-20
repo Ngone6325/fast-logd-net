@@ -160,18 +160,33 @@ class AuditCurl:
         tid = cfg.resolve_trace_id()
         hdr = cfg.propagate_trace_header
         effective_hdrs = user_hdrs
+        hdr_lower_b = (cfg.propagate_trace_header_lower or hdr.lower()).encode("latin-1") if hdr else b""
+        existing = ""
+        has_tp = False
+        has_ts = False
+        for k, v in req_raw_headers:
+            kl = k.lower()
+            if hdr and not existing and kl == hdr_lower_b:
+                existing = v.decode("latin-1", errors="replace")
+            elif kl == b"traceparent":
+                has_tp = True
+            elif kl == b"tracestate":
+                has_ts = True
+        to_add: list[tuple[str, str]] = []
         if hdr:
-            hdr_lower_b = (cfg.propagate_trace_header_lower or hdr.lower()).encode("latin-1")
-            existing = next(
-                (v.decode("latin-1", errors="replace") for k, v in req_raw_headers if k.lower() == hdr_lower_b),
-                "",
-            )
             if existing:
                 tid = tid or existing
             elif tid:
-                effective_hdrs = [*user_hdrs, f"{hdr}: {tid}"]
-                req_raw_headers.append((hdr.encode("latin-1"), tid.encode("latin-1")))
-                self._curl.setopt(pc.HTTPHEADER, effective_hdrs)
+                to_add.append((hdr, tid))
+        tid, extra = cfg.outbound_w3c_headers(
+            tid, has_traceparent=has_tp, has_tracestate=has_ts
+        )
+        to_add.extend(extra)
+        if to_add:
+            effective_hdrs = [*user_hdrs, *(f"{k}: {v}" for k, v in to_add)]
+            for k, v in to_add:
+                req_raw_headers.append((k.encode("latin-1"), v.encode("latin-1")))
+            self._curl.setopt(pc.HTTPHEADER, effective_hdrs)
 
         req_headers = req_raw_headers if cfg.wants_request_headers else None
         req_body: Optional[bytes] = None

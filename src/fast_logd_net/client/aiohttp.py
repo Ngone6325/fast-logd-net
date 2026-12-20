@@ -82,6 +82,13 @@ def _build_trace_config(get_config: Any) -> Any:
                 tid = tid or existing
             elif tid:
                 params.headers[hdr] = tid
+        tid, extra = cfg.outbound_w3c_headers(
+            tid,
+            has_traceparent=bool(_header_get_ci(params.headers, "traceparent")),
+            has_tracestate=bool(_header_get_ci(params.headers, "tracestate")),
+        )
+        for k, v in extra:
+            params.headers[k] = v
         ctx._fl_trace_id = tid
 
     async def on_request_headers_sent(_session: Any, ctx: Any, params: Any) -> None:
