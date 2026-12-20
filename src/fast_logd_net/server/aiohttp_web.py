@@ -87,9 +87,9 @@ def create_aiohttp_web_middleware(
     trace_id_var: Optional[ContextVar[str]] = None,
     trace_id_headers: Sequence[str] = DEFAULT_TRACE_ID_HEADERS,
     response_trace_header: Optional[str] = "x-request-id",
-    log_headers: Union[bool, Iterable[str]] = False,
+    log_request_headers: Union[bool, Iterable[str]] = False,
     log_response_headers: Union[bool, Iterable[str]] = False,
-    log_body: bool = False,
+    log_request_body: bool = False,
     log_response_body: bool = False,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
@@ -121,9 +121,9 @@ def create_aiohttp_web_middleware(
         trace_id_var=trace_id_var,
         trace_id_headers=trace_id_headers,
         response_trace_header=response_trace_header,
-        log_headers=log_headers,
+        log_request_headers=log_request_headers,
         log_response_headers=log_response_headers,
-        log_body=log_body,
+        log_request_body=log_request_body,
         log_response_body=log_response_body,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,
@@ -171,7 +171,7 @@ def create_aiohttp_web_middleware(
         req_body_omitted: Optional[str] = None
 
         if (
-            cfg.log_body
+            cfg.log_request_body
             and method not in BODYLESS_METHODS
             and getattr(request, "can_read_body", False)
             and cfg.should_tap_content_type(content_type_raw)
@@ -275,9 +275,9 @@ def instrument_aiohttp_web(
     trace_id_var: Optional[ContextVar[str]] = None,
     trace_id_headers: Sequence[str] = DEFAULT_TRACE_ID_HEADERS,
     response_trace_header: Optional[str] = "x-request-id",
-    log_headers: Union[bool, Iterable[str]] = False,
+    log_request_headers: Union[bool, Iterable[str]] = False,
     log_response_headers: Union[bool, Iterable[str]] = False,
-    log_body: bool = False,
+    log_request_body: bool = False,
     log_response_body: bool = False,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
@@ -332,9 +332,9 @@ def instrument_aiohttp_web(
         trace_id_var=trace_id_var,
         trace_id_headers=trace_id_headers,
         response_trace_header=response_trace_header,
-        log_headers=log_headers,
+        log_request_headers=log_request_headers,
         log_response_headers=log_response_headers,
-        log_body=log_body,
+        log_request_body=log_request_body,
         log_response_body=log_response_body,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,

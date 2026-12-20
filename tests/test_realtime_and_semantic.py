@@ -247,7 +247,7 @@ def test_graphql_and_jsonrpc_mcp_semantic_audit(daemon: DaemonHandle) -> None:
     app.add_middleware(
         ASGIAccessLogMiddleware,
         logger_name="sem.in",
-        log_body=False,
+        log_request_body=False,
         log_response_body=False,
         audit_graphql=True,
         audit_jsonrpc=True,
@@ -352,7 +352,7 @@ def test_graphql_and_jsonrpc_mcp_semantic_audit(daemon: DaemonHandle) -> None:
     wrapped = WSGIAccessLogMiddleware(
         wsgi_gql,
         logger_name="sem.wsgi",
-        log_body=True,
+        log_request_body=True,
         log_response_body=True,
         audit_graphql=True,
     )
@@ -400,7 +400,7 @@ def test_graphql_and_jsonrpc_mcp_semantic_audit(daemon: DaemonHandle) -> None:
     gql_create = next(r for r in in_rows if r.get("graphql_operation_name") == "CreateOrder")
     assert gql_create["graphql_operation_type"] == "mutation"
     assert gql_create["level"] == "INFO"
-    assert "body" not in gql_create
+    assert "request_body" not in gql_create
 
     gql_err = next(r for r in in_rows if r.get("graphql_error_count") == 1)
     assert gql_err["level"] == "WARNING"

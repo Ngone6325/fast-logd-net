@@ -160,7 +160,7 @@ def _emit_handler_state(handler: Any, cfg: InboundAuditConfig) -> None:
 
         req_body: Optional[bytes] = None
         req_body_omitted: Optional[str] = None
-        if cfg.log_body and method not in BODYLESS_METHODS:
+        if cfg.log_request_body and method not in BODYLESS_METHODS:
             req_ct = ""
             for k, v in raw_headers:
                 if k.lower() == b"content-type":
@@ -331,9 +331,9 @@ def instrument_tornado(
     trace_id_var: Optional[ContextVar[str]] = None,
     trace_id_headers: Sequence[str] = DEFAULT_TRACE_ID_HEADERS,
     response_trace_header: Optional[str] = "x-request-id",
-    log_headers: Union[bool, Iterable[str]] = False,
+    log_request_headers: Union[bool, Iterable[str]] = False,
     log_response_headers: Union[bool, Iterable[str]] = False,
-    log_body: bool = False,
+    log_request_body: bool = False,
     log_response_body: bool = False,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
@@ -388,9 +388,9 @@ def instrument_tornado(
         trace_id_var=trace_id_var,
         trace_id_headers=trace_id_headers,
         response_trace_header=response_trace_header,
-        log_headers=log_headers,
+        log_request_headers=log_request_headers,
         log_response_headers=log_response_headers,
-        log_body=log_body,
+        log_request_body=log_request_body,
         log_response_body=log_response_body,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,

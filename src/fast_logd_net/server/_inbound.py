@@ -107,9 +107,9 @@ class InboundAuditConfig:
         trace_id_var: Optional[ContextVar[str]] = None,
         trace_id_headers: Sequence[str] = DEFAULT_TRACE_ID_HEADERS,
         response_trace_header: Optional[str] = "x-request-id",
-        log_headers: Union[bool, Iterable[str]] = False,
+        log_request_headers: Union[bool, Iterable[str]] = False,
         log_response_headers: Union[bool, Iterable[str]] = False,
-        log_body: bool = False,
+        log_request_body: bool = False,
         log_response_body: bool = False,
         log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
         max_body_bytes: int = 4096,
@@ -155,11 +155,11 @@ class InboundAuditConfig:
             else None
         )
 
-        self.log_all_headers, self.header_whitelist = normalize_header_selector(log_headers)
+        self.log_all_headers, self.header_whitelist = normalize_header_selector(log_request_headers)
         self.log_all_resp_headers, self.resp_header_whitelist = normalize_header_selector(
             log_response_headers
         )
-        self.log_body = log_body
+        self.log_request_body = log_request_body
         self.log_response_body = log_response_body
         self.body_content_types_bytes: tuple[bytes, ...] = tuple(
             ct.strip().lower().encode("latin-1") for ct in log_body_content_types if ct and ct.strip()
@@ -408,11 +408,11 @@ class InboundAuditConfig:
         attach_trace_fields(fields, trace_id, trace_ctx)
 
         if req_body_omitted:
-            fields["body_omitted"] = req_body_omitted
-            summary = f"{summary} body=<omitted: {req_body_omitted}>"
+            fields["request_body_omitted"] = req_body_omitted
+            summary = f"{summary} request_body=<omitted: {req_body_omitted}>"
         elif req_buf_omitted:
-            fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
-            summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
+            fields["request_body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+            summary = f"{summary} request_body=<omitted: exceeds {self.max_body_bytes}B>"
             raw_payload = None
 
         extra_pairs: Optional[dict[str, Any]] = None
@@ -439,7 +439,7 @@ class InboundAuditConfig:
             extra_payloads = {"response_body": resolved_resp_bytes}
             if self.max_response_body_bytes != self.max_body_bytes:
                 max_bytes_map = {
-                    "body": self.max_body_bytes,
+                    "request_body": self.max_body_bytes,
                     "response_body": self.max_response_body_bytes,
                 }
 
@@ -475,9 +475,9 @@ class InboundAuditConfig:
                     fields=fields,
                     include_fields_in_text=False,
                     raw_pairs=selected_req_headers,
-                    raw_pairs_key="headers",
+                    raw_pairs_key="request_headers",
                     raw_payload=raw_payload,
-                    raw_payload_key="body",
+                    raw_payload_key="request_body",
                     max_payload_bytes=self.max_body_bytes,
                     extra_pairs=extra_pairs,
                     extra_payloads=extra_payloads,
@@ -495,9 +495,9 @@ class InboundAuditConfig:
                     fields=fields,
                     include_fields_in_text=False,
                     raw_pairs=selected_req_headers,
-                    raw_pairs_key="headers",
+                    raw_pairs_key="request_headers",
                     raw_payload=raw_payload,
-                    raw_payload_key="body",
+                    raw_payload_key="request_body",
                     max_payload_bytes=self.max_body_bytes,
                     extra_pairs=extra_pairs,
                     extra_payloads=extra_payloads,

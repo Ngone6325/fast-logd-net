@@ -97,9 +97,9 @@ def test_raw_wsgi_middleware_streaming_redaction_and_errors(daemon: DaemonHandle
         configure_logging=False,
         client=client,
         auto_close_on_shutdown=False,
-        log_headers=("authorization", "content-type"),
+        log_request_headers=("authorization", "content-type"),
         log_response_headers=("content-type", "x-request-id"),
-        log_body=True,
+        log_request_body=True,
         log_response_body=True,
         max_body_bytes=128,
         redact_sensitive=True,
@@ -169,12 +169,12 @@ def test_raw_wsgi_middleware_streaming_redaction_and_errors(daemon: DaemonHandle
     assert order_row["trace_id"] == "wsgi-tid-1"
     assert order_row["route"] == "/orders/<id>"
     assert order_row["query"] == "api_key=******&page=1"
-    assert order_row["headers"]["authorization"] == "******"
-    assert order_row["body"]["password"] == "******"
+    assert order_row["request_headers"]["authorization"] == "******"
+    assert order_row["request_body"]["password"] == "******"
     assert order_row["response_body"]["access_token"] == "******"
 
     big_row = next(r for r in rows if r["path"] == "/big")
-    assert "body_omitted" in big_row
+    assert "request_body_omitted" in big_row
     assert "no-leak" not in json.dumps(big_row)
 
     miss_row = next(r for r in rows if r["path"] == "/missing")
@@ -198,8 +198,8 @@ def test_flask_instrumentation(daemon: DaemonHandle) -> None:
         console=False,
         serialize=True,
         auto_close_on_shutdown=False,
-        log_headers=("authorization",),
-        log_body=True,
+        log_request_headers=("authorization",),
+        log_request_body=True,
         log_response_body=True,
         redact_sensitive=True,
     )
@@ -245,8 +245,8 @@ def test_flask_instrumentation(daemon: DaemonHandle) -> None:
     assert u_row["route"] == "/users/<user_id>"
     assert u_row["trace_id"] == "flask-t1"
     assert u_row["query"] == "token=******"
-    assert u_row["headers"]["authorization"] == "******"
-    assert u_row["body"]["password"] == "******"
+    assert u_row["request_headers"]["authorization"] == "******"
+    assert u_row["request_body"]["password"] == "******"
     assert u_row["response_body"]["token"] == "******"
 
     not_found = next(r for r in rows if r["path"] == "/not-exist")
@@ -274,9 +274,9 @@ def test_aiohttp_web_instrumentation(daemon: DaemonHandle) -> None:
             console=False,
             serialize=True,
             auto_close_on_shutdown=False,
-            log_headers=("authorization",),
+            log_request_headers=("authorization",),
             log_response_headers=("x-request-id",),
-            log_body=True,
+            log_request_body=True,
             log_response_body=True,
             max_body_bytes=128,
             redact_sensitive=True,
@@ -348,12 +348,12 @@ def test_aiohttp_web_instrumentation(daemon: DaemonHandle) -> None:
     assert item_row["route"] == "/items/{item_id}"
     assert item_row["trace_id"] == "aio-web-t1"
     assert item_row["query"] == "api_key=******"
-    assert item_row["headers"]["authorization"] == "******"
-    assert item_row["body"]["password"] == "******"
+    assert item_row["request_headers"]["authorization"] == "******"
+    assert item_row["request_body"]["password"] == "******"
     assert item_row["response_body"]["access_token"] == "******"
 
     big_row = next(r for r in rows if r["path"] == "/items/8")
-    assert "body_omitted" in big_row
+    assert "request_body_omitted" in big_row
     assert "omit-me" not in json.dumps(big_row)
 
     miss_row = next(r for r in rows if r["path"] == "/missing")
@@ -421,8 +421,8 @@ def test_tornado_server_instrumentation_and_mixin(daemon: DaemonHandle) -> None:
             console=False,
             serialize=True,
             auto_close_on_shutdown=False,
-            log_headers=("authorization",),
-            log_body=True,
+            log_request_headers=("authorization",),
+            log_request_body=True,
             log_response_body=True,
             redact_sensitive=True,
         )
@@ -488,8 +488,8 @@ def test_tornado_server_instrumentation_and_mixin(daemon: DaemonHandle) -> None:
     ord_row = next(r for r in rows if r["path"] == "/orders")
     assert ord_row["trace_id"] == "torn-t1"
     assert ord_row["query"] == "api_key=******"
-    assert ord_row["headers"]["authorization"] == "******"
-    assert ord_row["body"]["password"] == "******"
+    assert ord_row["request_headers"]["authorization"] == "******"
+    assert ord_row["request_body"]["password"] == "******"
     assert ord_row["response_body"]["token"] == "******"
 
     boom_row = next(r for r in rows if r["path"] == "/boom")
@@ -516,8 +516,8 @@ def test_sanic_instrumentation(daemon: DaemonHandle) -> None:
         console=False,
         serialize=True,
         auto_close_on_shutdown=False,
-        log_headers=("authorization",),
-        log_body=True,
+        log_request_headers=("authorization",),
+        log_request_body=True,
         log_response_body=True,
         redact_sensitive=True,
     )
@@ -591,8 +591,8 @@ def test_sanic_instrumentation(daemon: DaemonHandle) -> None:
     u_row = next(r for r in rows if r["path"] == "/users/55")
     assert u_row["trace_id"] == "sanic-t1"
     assert u_row["query"] == "api_key=******"
-    assert u_row["headers"]["authorization"] == "******"
-    assert u_row["body"]["password"] == "******"
+    assert u_row["request_headers"]["authorization"] == "******"
+    assert u_row["request_body"]["password"] == "******"
     assert u_row["response_body"]["token"] == "******"
     assert "user_id" in u_row["route"]
 

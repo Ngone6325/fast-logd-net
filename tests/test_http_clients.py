@@ -933,7 +933,7 @@ def test_end_to_end_inbound_fastapi_to_all_outbound_clients_trace_propagation(
     app = FastAPI()
     app.add_middleware(
         ASGIAccessLogMiddleware,
-        log_body=True,
+        log_request_body=True,
         log_response_body=True,
         redact_sensitive=True,
     )
@@ -1033,7 +1033,7 @@ def test_end_to_end_inbound_fastapi_to_all_outbound_clients_trace_propagation(
     assert len(inbound) == 1
     assert len(outbound) == 7
     assert inbound[0]["trace_id"] == "e2e-trace-777"
-    assert inbound[0]["body"]["password"] == "******"
+    assert inbound[0]["request_body"]["password"] == "******"
     assert inbound[0]["response_body"]["secret_receipt"] == "******"
     assert {r["library"] for r in outbound} == {
         "httpx",

@@ -137,9 +137,9 @@ instrument_fastapi(
     rotation="100 MB, 00:00",
     retention="7 days",
     compression="gz",
-    log_headers=("user-agent", "content-type", "authorization"),
+    log_request_headers=("user-agent", "content-type", "authorization"),
     log_response_headers=("content-type", "set-cookie"),
-    log_body=True,
+    log_request_body=True,
     log_response_body=True,
     max_body_bytes=4096,
     redact_sensitive=True,
@@ -322,13 +322,13 @@ from fast_logd_net import (
 )
 
 # Flask / raw PEP 3333 WSGI (Django WSGI, Falcon, Bottle)
-instrument_flask(flask_app, file="logs/flask.log", log_body=True, log_response_body=True)
-application = instrument_wsgi(raw_wsgi_app, file="logs/wsgi.log", log_body=True)
+instrument_flask(flask_app, file="logs/flask.log", log_request_body=True, log_response_body=True)
+application = instrument_wsgi(raw_wsgi_app, file="logs/wsgi.log", log_request_body=True)
 
 # aiohttp.web / Tornado / native Sanic
-instrument_aiohttp_web(aio_app, file="logs/aio.log", log_body=True, log_response_body=True)
-instrument_tornado(tornado_app, file="logs/tornado.log", log_body=True, log_response_body=True)
-instrument_sanic(sanic_app, file="logs/sanic.log", log_body=True, log_response_body=True)
+instrument_aiohttp_web(aio_app, file="logs/aio.log", log_request_body=True, log_response_body=True)
+instrument_tornado(tornado_app, file="logs/tornado.log", log_request_body=True, log_response_body=True)
+instrument_sanic(sanic_app, file="logs/sanic.log", log_request_body=True, log_response_body=True)
 ```
 
 ---
@@ -395,7 +395,7 @@ instrument_starlette(
     file="logs/api.log",
     rotation="100 MB, 00:00",
     compression="gz",
-    log_body=True,
+    log_request_body=True,
     log_response_body=True,
     redact_sensitive=True,
 )
@@ -409,7 +409,7 @@ instrument_starlette(
 ```text
 2026-12-19 15:20:01.102 | INFO     | trace=req-101 | pid=8412 | api.checkout:34 - starting checkout
 2026-12-19 15:20:01.115 | INFO     | trace=req-101 | pid=8412 | http.client - httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms request_headers={"authorization":"******","x-request-id":"req-101"} request_body={"order_id":1001,"password":"******"} response_body={"access_token":"******","ok":true}
-2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /checkout 200 14.12ms client=127.0.0.1 body={"item":"book","password":"******"} response_body={"payment":{"ok":true}}
+2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /checkout 200 14.12ms client=127.0.0.1 request_body={"item":"book","password":"******"} response_body={"payment":{"ok":true}}
 ```
 
 **Structured JSONL sink (`serialize=True`, normalized lowercase header keys for ELK / Loki / Vector)**:
@@ -429,8 +429,8 @@ instrument_starlette(
 | `logger_name` | `"asgi.access"` | Logger name for routing/filtering in `fast-logd` |
 | `trace_id_headers` | `("x-request-id", "x-trace-id")` | Incoming request headers checked for trace ID |
 | `response_trace_header` | `"x-request-id"` | Response header injected with active trace ID (`None` disables) |
-| `log_headers` / `log_response_headers` | `False` | `False`, `True`, or header whitelist iterable |
-| `log_body` / `log_response_body` | `False` | Tap request / response bodies via pass-through ASGI hooks |
+| `log_request_headers` / `log_response_headers` | `False` | `False`, `True`, or header whitelist iterable |
+| `log_request_body` / `log_response_body` | `False` | Tap request / response bodies via pass-through ASGI hooks |
 | `max_body_bytes` / `max_response_body_bytes` | `4096` | Max bytes buffered/logged per body (safely omitted when redacting) |
 | `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | Off-GIL recursive masking for query strings, headers, and JSON/form bodies |
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Escalate slow requests / `4xx` responses to `WARNING` |

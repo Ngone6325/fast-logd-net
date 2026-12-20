@@ -48,9 +48,9 @@ instrument_fastapi(
     rotation="100 MB, 00:00",  # Rotate by size and daily at midnight
     retention="7 days",
     compression="gz",          # Async gzip compression on background thread
-    log_headers=("user-agent", "content-type", "authorization"),
+    log_request_headers=("user-agent", "content-type", "authorization"),
     log_response_headers=("content-type", "set-cookie"),
-    log_body=True,
+    log_request_body=True,
     log_response_body=True,
     max_body_bytes=4096,
     redact_sensitive=True,

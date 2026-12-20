@@ -97,8 +97,8 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
     app = FastAPI()
     app.add_middleware(
         ASGIAccessLogMiddleware,
-        log_headers=("user-agent", "authorization", "x-api-key"),
-        log_body=True,
+        log_request_headers=("user-agent", "authorization", "x-api-key"),
+        log_request_body=True,
         redact_sensitive=True,
     )
 
@@ -141,14 +141,14 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
     rows = _read_access_rows(json_log)
     assert len(rows) == 1
     row = rows[0]
-    assert row["headers"]["authorization"] == "******"
-    assert row["headers"]["x-api-key"] == "******"
-    assert row["headers"]["user-agent"] == "pytest-client"
-    assert "x-ignored-header" not in row["headers"]
-    assert row["body"]["username"] == "alice"
-    assert row["body"]["password"] == "******"
-    assert row["body"]["nested"]["client_secret"] == "******"
-    assert row["body"]["nested"]["region"] == "us-east"
+    assert row["request_headers"]["authorization"] == "******"
+    assert row["request_headers"]["x-api-key"] == "******"
+    assert row["request_headers"]["user-agent"] == "pytest-client"
+    assert "x-ignored-header" not in row["request_headers"]
+    assert row["request_body"]["username"] == "alice"
+    assert row["request_body"]["password"] == "******"
+    assert row["request_body"]["nested"]["client_secret"] == "******"
+    assert row["request_body"]["nested"]["region"] == "us-east"
 
 
 def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> None:
@@ -159,7 +159,7 @@ def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> Non
     app_safe = FastAPI()
     app_safe.add_middleware(
         ASGIAccessLogMiddleware,
-        log_body=True,
+        log_request_body=True,
         max_body_bytes=48,
         redact_sensitive=True,
     )
@@ -171,7 +171,7 @@ def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> Non
     app_raw = FastAPI()
     app_raw.add_middleware(
         ASGIAccessLogMiddleware,
-        log_body=True,
+        log_request_body=True,
         max_body_bytes=48,
         redact_sensitive=False,
     )
@@ -197,9 +197,9 @@ def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> Non
 
     rows = _read_access_rows(json_log)
     assert len(rows) == 2
-    assert "body_omitted" in rows[0]
-    assert "body" not in rows[0]
-    assert rows[1]["body"].endswith("...(truncated)")
+    assert "request_body_omitted" in rows[0]
+    assert "request_body" not in rows[0]
+    assert rows[1]["request_body"].endswith("...(truncated)")
 
 
 def test_streaming_response_and_websocket_passthrough(daemon: DaemonHandle) -> None:
@@ -208,7 +208,7 @@ def test_streaming_response_and_websocket_passthrough(daemon: DaemonHandle) -> N
     fast_logd.add_file(json_log, level="INFO", serialize=True)
 
     app = FastAPI()
-    app.add_middleware(ASGIAccessLogMiddleware, log_body=True)
+    app.add_middleware(ASGIAccessLogMiddleware, log_request_body=True)
 
     @app.get("/sse")
     async def sse():
@@ -425,8 +425,8 @@ def test_pure_starlette_middleware_and_route_template(daemon: DaemonHandle) -> N
         middleware=[
             Middleware(
                 ASGIAccessLogMiddleware,
-                log_headers=("authorization", "user-agent"),
-                log_body=True,
+                log_request_headers=("authorization", "user-agent"),
+                log_request_body=True,
                 redact_sensitive=True,
             )
         ],
@@ -449,9 +449,9 @@ def test_pure_starlette_middleware_and_route_template(daemon: DaemonHandle) -> N
     assert row["route"] == "/users/{user_id}"
     assert row["path"] == "/users/u-42"
     assert row["trace_id"] == "st-req-1"
-    assert row["headers"]["authorization"] == "******"
-    assert row["body"]["name"] == "bob"
-    assert row["body"]["password"] == "******"
+    assert row["request_headers"]["authorization"] == "******"
+    assert row["request_body"]["name"] == "bob"
+    assert row["request_body"]["password"] == "******"
 
 
 def test_instrument_starlette_preserves_lifespan_and_flushes(daemon: DaemonHandle) -> None:
@@ -498,9 +498,9 @@ def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle
     app = FastAPI()
     app.add_middleware(
         ASGIAccessLogMiddleware,
-        log_headers=("authorization", "content-type"),
+        log_request_headers=("authorization", "content-type"),
         log_response_headers=("set-cookie", "x-server"),
-        log_body=True,
+        log_request_body=True,
         log_response_body=True,
         max_body_bytes=4096,
         max_response_body_bytes=120,
@@ -550,8 +550,8 @@ def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle
     row1 = rows[0]
     assert row1["direction"] == "inbound"
     assert row1["query"] == "api_key=******&scope=read"
-    assert row1["headers"]["authorization"] == "******"
-    assert row1["body"]["password"] == "******"
+    assert row1["request_headers"]["authorization"] == "******"
+    assert row1["request_body"]["password"] == "******"
     assert row1["response_headers"]["set-cookie"] == "******"
     assert row1["response_headers"]["x-server"] == "api-1"
     assert row1["response_body"]["access_token"] == "******"

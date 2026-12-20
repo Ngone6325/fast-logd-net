@@ -69,9 +69,9 @@ class ASGIAccessLogMiddleware:
         trace_id_var: Optional[ContextVar[str]] = None,
         trace_id_headers: Sequence[str] = DEFAULT_TRACE_ID_HEADERS,
         response_trace_header: Optional[str] = "x-request-id",
-        log_headers: Union[bool, Iterable[str]] = False,
+        log_request_headers: Union[bool, Iterable[str]] = False,
         log_response_headers: Union[bool, Iterable[str]] = False,
-        log_body: bool = False,
+        log_request_body: bool = False,
         log_response_body: bool = False,
         log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
         max_body_bytes: int = 4096,
@@ -114,12 +114,12 @@ class ASGIAccessLogMiddleware:
             else None
         )
 
-        self._log_all_headers, self._header_whitelist = normalize_header_selector(log_headers)
+        self._log_all_headers, self._header_whitelist = normalize_header_selector(log_request_headers)
         self._log_all_resp_headers, self._resp_header_whitelist = normalize_header_selector(
             log_response_headers
         )
 
-        self.log_body = log_body
+        self.log_request_body = log_request_body
         self.log_response_body = log_response_body
         self._body_content_types_bytes: tuple[bytes, ...] = tuple(
             ct.strip().lower().encode("latin-1") for ct in log_body_content_types if ct.strip()
@@ -253,7 +253,7 @@ class ASGIAccessLogMiddleware:
                         boundary, include_values=self.log_multipart_values
                     )
             if (
-                (self.log_body or wants_semantic)
+                (self.log_request_body or wants_semantic)
                 and req_content_encoding is None
                 and self._should_tap_content_type(content_type_raw)
             ):
@@ -573,7 +573,7 @@ class ASGIAccessLogMiddleware:
                                 fields=fields,
                                 include_fields_in_text=False,
                                 raw_pairs=self._select_headers(raw_headers),
-                                raw_pairs_key="headers",
+                                raw_pairs_key="request_headers",
                                 redactor=self._redactor,
                                 exc_text=exc_text,
                             )
@@ -587,7 +587,7 @@ class ASGIAccessLogMiddleware:
                                 fields=fields,
                                 include_fields_in_text=False,
                                 raw_pairs=self._select_headers(raw_headers),
-                                raw_pairs_key="headers",
+                                raw_pairs_key="request_headers",
                                 redact_keys=self._redact_keys_list,
                                 redact_mask=self.redact_mask,
                                 exc_text=exc_text,
@@ -729,14 +729,14 @@ class ASGIAccessLogMiddleware:
         attach_trace_fields(fields, trace_id, trace_ctx)
 
         raw_payload: Optional[bytes] = None
-        if self.log_body:
+        if self.log_request_body:
             if req_content_encoding is not None and method not in BODYLESS_METHODS:
-                fields["body_omitted"] = f"content-encoding: {req_content_encoding}"
-                summary = f"{summary} body=<omitted: {req_content_encoding}>"
+                fields["request_body_omitted"] = f"content-encoding: {req_content_encoding}"
+                summary = f"{summary} request_body=<omitted: {req_content_encoding}>"
             elif req_body_buf is not None:
                 if req_omitted:
-                    fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
-                    summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
+                    fields["request_body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+                    summary = f"{summary} request_body=<omitted: exceeds {self.max_body_bytes}B>"
                 else:
                     raw_payload = req_bytes_peek
 
@@ -761,7 +761,7 @@ class ASGIAccessLogMiddleware:
                     extra_payloads = {"response_body": resp_bytes_peek}
                     if self.max_response_body_bytes != self.max_body_bytes:
                         max_bytes_map = {
-                            "body": self.max_body_bytes,
+                            "request_body": self.max_body_bytes,
                             "response_body": self.max_response_body_bytes,
                         }
 
@@ -791,9 +791,9 @@ class ASGIAccessLogMiddleware:
                     fields=fields,
                     include_fields_in_text=False,
                     raw_pairs=self._select_headers(raw_headers),
-                    raw_pairs_key="headers",
+                    raw_pairs_key="request_headers",
                     raw_payload=raw_payload,
-                    raw_payload_key="body",
+                    raw_payload_key="request_body",
                     max_payload_bytes=self.max_body_bytes,
                     extra_pairs=extra_pairs,
                     extra_payloads=extra_payloads,
@@ -811,9 +811,9 @@ class ASGIAccessLogMiddleware:
                     fields=fields,
                     include_fields_in_text=False,
                     raw_pairs=self._select_headers(raw_headers),
-                    raw_pairs_key="headers",
+                    raw_pairs_key="request_headers",
                     raw_payload=raw_payload,
-                    raw_payload_key="body",
+                    raw_payload_key="request_body",
                     max_payload_bytes=self.max_body_bytes,
                     extra_pairs=extra_pairs,
                     extra_payloads=extra_payloads,

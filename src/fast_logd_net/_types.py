@@ -102,9 +102,9 @@ class InboundAppKwargs(TypedDict, total=False):
     trace_id_var: Optional[ContextVar[str]]
     trace_id_headers: Sequence[str]
     response_trace_header: Optional[str]
-    log_headers: Union[bool, Iterable[str]]
+    log_request_headers: Union[bool, Iterable[str]]
     log_response_headers: Union[bool, Iterable[str]]
-    log_body: bool
+    log_request_body: bool
     log_response_body: bool
     log_body_content_types: Sequence[str]
     max_body_bytes: int

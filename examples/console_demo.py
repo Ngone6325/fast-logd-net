@@ -26,9 +26,9 @@ instrument_fastapi(
     level="INFO",
     colorize=True,            # For Docker/K8s JSONL collection: colorize=False, serialize=True
     serialize=False,
-    log_headers=("user-agent", "content-type", "authorization"),
+    log_request_headers=("user-agent", "content-type", "authorization"),
     log_response_headers=("content-type",),
-    log_body=True,
+    log_request_body=True,
     log_response_body=True,
     redact_sensitive=True,
     slow_request_ms=300.0,
