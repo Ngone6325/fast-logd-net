@@ -17,6 +17,7 @@ from .._common import (
     DEFAULT_TRACE_ID_HEADERS,
     BoundedBodyBuffer,
 )
+from .._multipart import MultipartSummaryTap, extract_multipart_boundary
 from ._inbound import InboundAuditConfig, maybe_configure_fast_logd
 
 WSGIEnviron = dict[str, Any]
@@ -187,6 +188,8 @@ class WSGIAccessLogMiddleware:
         audit_graphql: bool = False,
         audit_jsonrpc: bool = False,
         semantic_paths: Iterable[str] = (),
+        log_multipart_summary: bool = False,
+        log_multipart_values: bool = False,
         route_getter: Optional[RouteGetter] = None,
     ) -> None:
         self.app = app
@@ -221,6 +224,8 @@ class WSGIAccessLogMiddleware:
             audit_graphql=audit_graphql,
             audit_jsonrpc=audit_jsonrpc,
             semantic_paths=semantic_paths,
+            log_multipart_summary=log_multipart_summary,
+            log_multipart_values=log_multipart_values,
         )
         self._route_getter = route_getter
 
@@ -249,16 +254,31 @@ class WSGIAccessLogMiddleware:
         query_raw = str(environ.get("QUERY_STRING") or "")
 
         req_body_buf: Optional[BoundedBodyBuffer] = None
+        multipart_tap: Optional[MultipartSummaryTap] = None
         orig_input = environ.get("wsgi.input")
-        if (
-            cfg.log_body
-            and orig_input is not None
-            and method not in BODYLESS_METHODS
-            and cfg.should_tap_content_type(content_type_raw)
-        ):
-            req_body_buf = BoundedBodyBuffer(cfg.max_body_bytes, cfg.redact_sensitive)
-            environ = dict(environ)
-            environ["wsgi.input"] = _WSGIBodyTap(orig_input, req_body_buf)
+        if orig_input is not None and method not in BODYLESS_METHODS:
+            if cfg.log_multipart_summary:
+                boundary = extract_multipart_boundary(content_type_raw)
+                if boundary is not None:
+                    multipart_tap = MultipartSummaryTap(
+                        boundary, include_values=cfg.log_multipart_values
+                    )
+            if cfg.log_body and cfg.should_tap_content_type(content_type_raw):
+                req_body_buf = BoundedBodyBuffer(cfg.max_body_bytes, cfg.redact_sensitive)
+            if multipart_tap is not None or req_body_buf is not None:
+                environ = dict(environ)
+                active_tap: Any = multipart_tap if (multipart_tap is not None and req_body_buf is None) else req_body_buf
+                if multipart_tap is not None and req_body_buf is not None:
+                    class _TeeTap:
+                        __slots__ = ("_a", "_b")
+                        def __init__(self, a: Any, b: Any) -> None:
+                            self._a = a
+                            self._b = b
+                        def append(self, chunk: bytes) -> None:
+                            self._a.append(chunk)
+                            self._b.append(chunk)
+                    active_tap = _TeeTap(req_body_buf, multipart_tap)
+                environ["wsgi.input"] = _WSGIBodyTap(orig_input, active_tap)
 
         status_code = 500
         resp_raw_headers: Optional[list[tuple[bytes, bytes]]] = None
@@ -338,6 +358,7 @@ class WSGIAccessLogMiddleware:
                     resp_body_buf=resp_body_buf,
                     exc_text=exc_text,
                     trace_ctx=trace_ctx,
+                    multipart_tap=multipart_tap,
                 )
             finally:
                 cfg.reset_trace(tokens)
@@ -419,6 +440,8 @@ def instrument_wsgi(
     audit_graphql: bool = False,
     audit_jsonrpc: bool = False,
     semantic_paths: Iterable[str] = (),
+    log_multipart_summary: bool = False,
+    log_multipart_values: bool = False,
     route_getter: Optional[RouteGetter] = None,
 ) -> WSGIAccessLogMiddleware:
     """Wrap any PEP 3333 WSGI callable with `WSGIAccessLogMiddleware` and optional `fast-logd` setup.
@@ -482,6 +505,8 @@ def instrument_wsgi(
         audit_graphql=audit_graphql,
         audit_jsonrpc=audit_jsonrpc,
         semantic_paths=semantic_paths,
+        log_multipart_summary=log_multipart_summary,
+        log_multipart_values=log_multipart_values,
         route_getter=route_getter,
     )
 
@@ -538,6 +563,8 @@ def instrument_flask(
     audit_graphql: bool = False,
     audit_jsonrpc: bool = False,
     semantic_paths: Iterable[str] = (),
+    log_multipart_summary: bool = False,
+    log_multipart_values: bool = False,
 ) -> fast_logd.LogClient:
     """One-line instrumentation for Flask applications with automatic `url_rule` route capture."""
     active_client = maybe_configure_fast_logd(
@@ -609,6 +636,8 @@ def instrument_flask(
         audit_graphql=audit_graphql,
         audit_jsonrpc=audit_jsonrpc,
         semantic_paths=semantic_paths,
+        log_multipart_summary=log_multipart_summary,
+        log_multipart_values=log_multipart_values,
     )
 
     if auto_close_on_shutdown:

@@ -20,6 +20,7 @@ from .._common import (
     redact_query_fast,
     select_raw_headers,
 )
+from .._multipart import MAX_MULTIPART_SUMMARY_JSON_BYTES, MultipartSummaryTap
 from .._semantic import apply_semantic_audit
 from .._trace import (
     TRACE_CONTEXT,
@@ -131,6 +132,8 @@ class InboundAuditConfig:
         audit_graphql: bool = False,
         audit_jsonrpc: bool = False,
         semantic_paths: Iterable[str] = (),
+        log_multipart_summary: bool = False,
+        log_multipart_values: bool = False,
     ) -> None:
         self.explicit_client = client
         self.logger_name = logger_name
@@ -188,6 +191,8 @@ class InboundAuditConfig:
         self.audit_graphql = audit_graphql
         self.audit_jsonrpc = audit_jsonrpc
         self._semantic_paths: frozenset[str] = frozenset(semantic_paths)
+        self.log_multipart_summary = log_multipart_summary
+        self.log_multipart_values = log_multipart_values
 
     @property
     def wants_headers(self) -> bool:
@@ -320,6 +325,7 @@ class InboundAuditConfig:
         resp_body_omitted: Optional[str] = None,
         exc_text: Optional[str] = None,
         trace_ctx: Optional[TraceContext] = None,
+        multipart_tap: Optional[MultipartSummaryTap] = None,
     ) -> None:
         duration_ms = round(duration_ms, 3)
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
@@ -436,6 +442,20 @@ class InboundAuditConfig:
                     "body": self.max_body_bytes,
                     "response_body": self.max_response_body_bytes,
                 }
+
+        if multipart_tap is not None:
+            mp_bytes, mp_tag = multipart_tap.finish_json_bytes()
+            if mp_bytes is not None:
+                if extra_payloads is None:
+                    extra_payloads = {}
+                extra_payloads["multipart"] = mp_bytes
+                if max_bytes_map is None:
+                    max_bytes_map = {}
+                max_bytes_map["multipart"] = max(
+                    MAX_MULTIPART_SUMMARY_JSON_BYTES, self.max_body_bytes
+                )
+                if mp_tag:
+                    summary = f"{summary} {mp_tag}"
 
         selected_req_headers = (
             select_raw_headers(raw_headers, self.log_all_headers, self.header_whitelist)

@@ -32,6 +32,11 @@ from .._common import (
     redact_query_fast,
     select_raw_headers,
 )
+from .._multipart import (
+    MAX_MULTIPART_SUMMARY_JSON_BYTES,
+    MultipartSummaryTap,
+    extract_multipart_boundary,
+)
 from .._realtime import SSECounter, classify_ws_level, ws_msg_size
 from .._semantic import apply_semantic_audit
 from .._trace import (
@@ -89,6 +94,8 @@ class ASGIAccessLogMiddleware:
         audit_graphql: bool = False,
         audit_jsonrpc: bool = False,
         semantic_paths: Iterable[str] = (),
+        log_multipart_summary: bool = False,
+        log_multipart_values: bool = False,
     ) -> None:
         self.app = app
         self._explicit_client = client
@@ -144,6 +151,8 @@ class ASGIAccessLogMiddleware:
         self.audit_graphql = audit_graphql
         self.audit_jsonrpc = audit_jsonrpc
         self._semantic_paths: frozenset[str] = frozenset(semantic_paths)
+        self.log_multipart_summary = log_multipart_summary
+        self.log_multipart_values = log_multipart_values
 
     def _wants_semantic(self, path: str) -> bool:
         return (self.audit_graphql or self.audit_jsonrpc) and (
@@ -228,21 +237,30 @@ class ASGIAccessLogMiddleware:
         # Pass-through request body tap (zero double reads; bounded by max_body_bytes).
         wants_semantic = self._wants_semantic(path)
         req_body_buf: Optional[BoundedBodyBuffer] = None
+        multipart_tap: Optional[MultipartSummaryTap] = None
         active_receive: Receive = receive
 
-        if (
-            (self.log_body or wants_semantic)
-            and method not in BODYLESS_METHODS
-            and self._should_tap_content_type(content_type_raw)
-        ):
-            req_body_buf = BoundedBodyBuffer(self.max_body_bytes, self.redact_sensitive)
+        if method not in BODYLESS_METHODS:
+            if self.log_multipart_summary:
+                boundary = extract_multipart_boundary(content_type_raw)
+                if boundary is not None:
+                    multipart_tap = MultipartSummaryTap(
+                        boundary, include_values=self.log_multipart_values
+                    )
+            if (self.log_body or wants_semantic) and self._should_tap_content_type(content_type_raw):
+                req_body_buf = BoundedBodyBuffer(self.max_body_bytes, self.redact_sensitive)
+
+        if req_body_buf is not None or multipart_tap is not None:
 
             async def receive_tap() -> Message:
                 message = await receive()
                 if message.get("type") == "http.request":
                     chunk: bytes = message.get("body", b"")
-                    if chunk and req_body_buf is not None:
-                        req_body_buf.append(chunk)
+                    if chunk:
+                        if req_body_buf is not None:
+                            req_body_buf.append(chunk)
+                        if multipart_tap is not None:
+                            multipart_tap.append(chunk)
                 return message
 
             active_receive = receive_tap
@@ -333,6 +351,7 @@ class ASGIAccessLogMiddleware:
                 sse_counter=sse_counter,
                 sse_incomplete=(sse_counter is not None and not resp_body_ended),
                 wants_semantic=wants_semantic,
+                multipart_tap=multipart_tap,
             )
             if ctx_token is not None:
                 TRACE_CONTEXT.reset(ctx_token)
@@ -601,6 +620,7 @@ class ASGIAccessLogMiddleware:
         sse_counter: Optional[SSECounter] = None,
         sse_incomplete: bool = False,
         wants_semantic: bool = False,
+        multipart_tap: Optional[MultipartSummaryTap] = None,
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
         req_bytes_peek: Optional[bytes] = None
@@ -710,6 +730,20 @@ class ASGIAccessLogMiddleware:
                         "body": self.max_body_bytes,
                         "response_body": self.max_response_body_bytes,
                     }
+
+        if multipart_tap is not None:
+            mp_bytes, mp_tag = multipart_tap.finish_json_bytes()
+            if mp_bytes is not None:
+                if extra_payloads is None:
+                    extra_payloads = {}
+                extra_payloads["multipart"] = mp_bytes
+                if max_bytes_map is None:
+                    max_bytes_map = {}
+                max_bytes_map["multipart"] = max(
+                    MAX_MULTIPART_SUMMARY_JSON_BYTES, self.max_body_bytes
+                )
+                if mp_tag:
+                    summary = f"{summary} {mp_tag}"
 
         client = self._explicit_client or fast_logd.get_client()
         if client is not None:

@@ -82,6 +82,8 @@ def instrument_app(
     audit_graphql: bool = False,
     audit_jsonrpc: bool = False,
     semantic_paths: Iterable[str] = (),
+    log_multipart_summary: bool = False,
+    log_multipart_values: bool = False,
 ) -> fast_logd.LogClient:
     """Attach `ASGIAccessLogMiddleware` and graceful `fast-logd` shutdown hooks to a Starlette/FastAPI app.
 
@@ -162,6 +164,8 @@ def instrument_app(
         audit_graphql=audit_graphql,
         audit_jsonrpc=audit_jsonrpc,
         semantic_paths=semantic_paths,
+        log_multipart_summary=log_multipart_summary,
+        log_multipart_values=log_multipart_values,
     )
 
     if auto_close_on_shutdown and hasattr(app, "router") and hasattr(app.router, "lifespan_context"):

@@ -441,6 +441,7 @@ instrument_starlette(
 | `respect_trace_sampled` | `False` | 是否对正常请求尊重上游 `traceparent` 未采样标记（`00`） |
 | `log_sse` / `log_websocket` | `True` / `False` | 零缓冲 SSE 事件/字节/TTFB 计数（ASGI）；按需开启 WebSocket 生命周期审计（收发计数、字节数、关闭码） |
 | `audit_graphql` / `audit_jsonrpc` / `semantic_paths` | `False` / `False` / `()` | 零依赖 GraphQL（`operationName`、`errors[]`）与 JSON-RPC 2.0 / MCP（`rpc_method`、`mcp_tool_name`、`resources/read` 脱敏、`isError`）语义审计 |
+| `log_multipart_summary` / `log_multipart_values` | `False` / `False` | 按需开启零缓冲流式 `multipart/form-data` 摘要（不缓冲文件内容；默认仅记字段名与文件 `field`/`filename`/`content_type`/`size`，可选开启脱敏字段值，单字段上限 256B） |
 
 ### 出站审计（`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`）
 

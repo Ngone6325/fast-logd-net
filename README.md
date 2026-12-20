@@ -441,6 +441,7 @@ instrument_starlette(
 | `respect_trace_sampled` | `False` | Honor upstream W3C `traceparent` unsampled flag (`00`) for normal requests |
 | `log_sse` / `log_websocket` | `True` / `False` | Zero-buffer SSE event/byte/TTFB counting (ASGI); opt-in WebSocket lifecycle auditing (`ws_rx_count`, `ws_tx_count`, `ws_close_code`) |
 | `audit_graphql` / `audit_jsonrpc` / `semantic_paths` | `False` / `False` / `()` | Zero-dep GraphQL (`operationName`, `errors[]`) and JSON-RPC 2.0 / MCP (`rpc_method`, `mcp_tool_name`, `resources/read` redaction, `isError`) semantic auditing |
+| `log_multipart_summary` / `log_multipart_values` | `False` / `False` | Opt-in zero-buffer streaming `multipart/form-data` summary (never buffers file bytes; logs field names + file `field`/`filename`/`content_type`/`size`, optionally redacted field values capped at 256B) |
 
 ### Outbound (`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`)
 
