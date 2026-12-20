@@ -14,7 +14,18 @@ from __future__ import annotations
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -275,7 +286,7 @@ class AuditPoolManager(_PoolManager):  # type: ignore[misc]
         headers: Optional[Any] = None,
         *,
         config: Optional[OutboundAuditConfig] = None,
-        audit_kwargs: Optional[dict[str, Any]] = None,
+        audit_kwargs: Optional[OutboundAuditKwargs] = None,
         **connection_pool_kw: Any,
     ) -> None:
         _require_urllib3()
@@ -296,6 +307,19 @@ class AuditPoolManager(_PoolManager):  # type: ignore[misc]
             kwargs=kw_with_redirect,
             is_pool_method=False,
         )
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_urllib3(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_urllib3(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_urllib3(

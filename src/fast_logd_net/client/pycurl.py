@@ -11,7 +11,18 @@ from __future__ import annotations
 import io
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -51,6 +62,19 @@ def _parse_header_list(headers: list[str]) -> list[tuple[bytes, bytes]]:
 
 class AuditCurl:
     """Drop-in `pycurl.Curl` wrapper with off-GIL auditing and `X-Request-ID` trace propagation."""
+
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: OutboundAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
 
     def __init__(
         self,
@@ -343,6 +367,19 @@ class AuditCurl:
         return getattr(self._curl, name)
 
 
+if TYPE_CHECKING:
+
+    @overload
+    def create_audit_curl(*, config: OutboundAuditConfig) -> AuditCurl: ...
+
+    @overload
+    def create_audit_curl(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> AuditCurl: ...
+
+
 def create_audit_curl(
     *,
     config: Optional[OutboundAuditConfig] = None,
@@ -350,6 +387,19 @@ def create_audit_curl(
 ) -> AuditCurl:
     """Create a standalone audited `pycurl.Curl` wrapper instance."""
     return AuditCurl(config=config, **kwargs)
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_pycurl(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_pycurl(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_pycurl(

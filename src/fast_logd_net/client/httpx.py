@@ -5,7 +5,18 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, AsyncIterator, Iterator, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -227,6 +238,20 @@ def _attach_or_emit_response(
 class AuditTransport(_SyncBase):  # type: ignore[misc]
     """Drop-in sync `httpx.BaseTransport` wrapper with off-GIL auditing and trace propagation."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, transport: Any = None, *, config: OutboundAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            transport: Any = None,
+            *,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
+
     def __init__(
         self,
         transport: Any = None,
@@ -291,6 +316,20 @@ class AuditTransport(_SyncBase):  # type: ignore[misc]
 class AsyncAuditTransport(_AsyncBase):  # type: ignore[misc]
     """Drop-in async `httpx.AsyncBaseTransport` wrapper with off-GIL auditing and trace propagation."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, transport: Any = None, *, config: OutboundAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            transport: Any = None,
+            *,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
+
     def __init__(
         self,
         transport: Any = None,
@@ -350,6 +389,24 @@ class AsyncAuditTransport(_AsyncBase):  # type: ignore[misc]
 
     async def aclose(self) -> None:
         await self._transport.aclose()
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_httpx(
+        *,
+        config: OutboundAuditConfig,
+        suppress_httpx_logger: bool = True,
+    ) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_httpx(
+        *,
+        config: None = None,
+        suppress_httpx_logger: bool = True,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_httpx(

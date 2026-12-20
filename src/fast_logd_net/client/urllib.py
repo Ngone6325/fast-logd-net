@@ -11,7 +11,18 @@ import time
 import urllib.error
 import urllib.request
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -200,6 +211,19 @@ def _hook_response_stream(
 
     response.read = _wrapped_read
     response.close = _wrapped_close
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_urllib(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_urllib(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_urllib(

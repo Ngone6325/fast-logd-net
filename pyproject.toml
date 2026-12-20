@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fast-logd-net"
-version = "0.7.2"
+version = "0.7.3"
 description = "Inbound web/gRPC/WS/SSE (ASGI/WSGI/aiohttp.web/Tornado/Sanic/gRPC) & outbound HTTP/gRPC/WS audit logging with W3C Trace Context, sampling, GraphQL/JSON-RPC/MCP semantics, and fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }

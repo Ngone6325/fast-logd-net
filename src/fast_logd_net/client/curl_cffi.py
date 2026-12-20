@@ -6,7 +6,18 @@ import json as _json
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 from urllib.parse import urlencode
 
 from .._common import (
@@ -343,7 +354,7 @@ class AuditCurlCffiSession(_SyncSessionBase):  # type: ignore[misc]
         self,
         *args: Any,
         config: Optional[OutboundAuditConfig] = None,
-        audit_kwargs: Optional[dict[str, Any]] = None,
+        audit_kwargs: Optional[OutboundAuditKwargs] = None,
         **kwargs: Any,
     ) -> None:
         _require_curl_cffi()
@@ -371,7 +382,7 @@ class AsyncAuditCurlCffiSession(_AsyncSessionBase):  # type: ignore[misc]
         self,
         *args: Any,
         config: Optional[OutboundAuditConfig] = None,
-        audit_kwargs: Optional[dict[str, Any]] = None,
+        audit_kwargs: Optional[OutboundAuditKwargs] = None,
         **kwargs: Any,
     ) -> None:
         _require_curl_cffi()
@@ -387,6 +398,19 @@ class AsyncAuditCurlCffiSession(_AsyncSessionBase):  # type: ignore[misc]
             return await base_request(m, u, **kw)
 
         return await _request_async_with_audit(_call, self, method, url, self._audit_config, kwargs)
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_curl_cffi(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_curl_cffi(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_curl_cffi(

@@ -6,7 +6,18 @@ import collections
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import GRPCAuditKwargs
 
 from .._grpc_common import (
     DEFAULT_GRPC_EXCLUDE_METHODS,
@@ -249,6 +260,19 @@ class _SyncStreamCallProxy:
 
 class GRPCAuditClientInterceptor(*_SYNC_INTERCEPTOR_BASES):  # type: ignore[misc]
     """Sync gRPC client interceptor for all 4 RPC types with trace propagation and redaction."""
+
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: GRPCAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[GRPCAuditKwargs],
+        ) -> None: ...
 
     def __init__(
         self,
@@ -795,6 +819,19 @@ class _AsyncStreamStreamCallProxy(
 class AsyncGRPCAuditClientInterceptor(*_AIO_INTERCEPTOR_BASES):  # type: ignore[misc]
     """Async `grpc.aio` client interceptor for all 4 RPC types with trace propagation and redaction."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: GRPCAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[GRPCAuditKwargs],
+        ) -> None: ...
+
     def __init__(
         self,
         *,
@@ -1011,6 +1048,19 @@ class _AioSSInterceptor(
         )
 
 
+if TYPE_CHECKING:
+
+    @overload
+    def create_aio_grpc_client_interceptors(*, config: GRPCAuditConfig) -> list[Any]: ...
+
+    @overload
+    def create_aio_grpc_client_interceptors(
+        *,
+        config: None = None,
+        **kwargs: Unpack[GRPCAuditKwargs],
+    ) -> list[Any]: ...
+
+
 def create_aio_grpc_client_interceptors(
     *,
     config: Optional[GRPCAuditConfig] = None,
@@ -1029,6 +1079,19 @@ def create_aio_grpc_client_interceptors(
         _AioSUInterceptor(inner),
         _AioSSInterceptor(inner),
     ]
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_grpc_client(*, config: GRPCAuditConfig) -> GRPCAuditConfig: ...
+
+    @overload
+    def instrument_grpc_client(
+        *,
+        config: None = None,
+        **kwargs: Unpack[GRPCAuditKwargs],
+    ) -> GRPCAuditConfig: ...
 
 
 def instrument_grpc_client(

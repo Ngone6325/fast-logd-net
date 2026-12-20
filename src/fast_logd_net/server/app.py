@@ -5,7 +5,17 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence, Union
+
+if TYPE_CHECKING:
+    import sys
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import InboundAppKwargs
 
 import fast_logd
 
@@ -191,7 +201,7 @@ def instrument_starlette(
     app: Any,
     *,
     exclude_paths: Iterable[str] = DEFAULT_STARLETTE_EXCLUDE_PATHS,
-    **kwargs: Any,
+    **kwargs: Unpack[InboundAppKwargs],
 ) -> fast_logd.LogClient:
     """One-line instrumentation helper for Starlette applications."""
     return instrument_app(app, exclude_paths=exclude_paths, **kwargs)
@@ -201,7 +211,7 @@ def instrument_fastapi(
     app: Any,
     *,
     exclude_paths: Iterable[str] = DEFAULT_FASTAPI_EXCLUDE_PATHS,
-    **kwargs: Any,
+    **kwargs: Unpack[InboundAppKwargs],
 ) -> fast_logd.LogClient:
     """One-line instrumentation helper for FastAPI applications (excludes OpenAPI doc routes by default)."""
     return instrument_app(app, exclude_paths=exclude_paths, **kwargs)

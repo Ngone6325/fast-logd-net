@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .aiohttp import instrument_aiohttp, uninstrument_aiohttp
 from .config import OutboundAuditConfig
@@ -16,6 +27,44 @@ from .requests import instrument_requests, uninstrument_requests
 from .tornado import instrument_tornado_client, uninstrument_tornado_client
 from .urllib import instrument_urllib, uninstrument_urllib
 from .urllib3 import instrument_urllib3, uninstrument_urllib3
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_http_clients(
+        *,
+        httpx: bool = True,
+        httpx2: bool = True,
+        requests: bool = True,
+        niquests: bool = True,
+        aiohttp: bool = True,
+        urllib3: bool = True,
+        urllib: bool = True,
+        http_client: bool = True,
+        curl_cffi: bool = True,
+        tornado: bool = True,
+        pycurl: bool = True,
+        config: OutboundAuditConfig,
+    ) -> list[str]: ...
+
+    @overload
+    def instrument_http_clients(
+        *,
+        httpx: bool = True,
+        httpx2: bool = True,
+        requests: bool = True,
+        niquests: bool = True,
+        aiohttp: bool = True,
+        urllib3: bool = True,
+        urllib: bool = True,
+        http_client: bool = True,
+        curl_cffi: bool = True,
+        tornado: bool = True,
+        pycurl: bool = True,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> list[str]: ...
 
 
 def instrument_http_clients(

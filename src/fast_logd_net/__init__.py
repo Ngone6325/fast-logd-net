@@ -12,6 +12,11 @@ from ._grpc_common import (
     DEFAULT_GRPC_EXCLUDE_METHODS,
     GRPCAuditConfig,
 )
+from ._types import (
+    GRPCAuditKwargs,
+    InboundAppKwargs,
+    OutboundAuditKwargs,
+)
 from ._trace import (
     TRACE_CONTEXT,
     TraceContext,
@@ -90,7 +95,7 @@ from .client import (
     uninstrument_websockets,
 )
 
-__version__ = "0.7.2"
+__version__ = "0.7.3"
 
 __all__ = [
     "__version__",
@@ -162,6 +167,9 @@ __all__ = [
     "uninstrument_pycurl",
     "DEFAULT_GRPC_EXCLUDE_METHODS",
     "GRPCAuditConfig",
+    "GRPCAuditKwargs",
+    "InboundAppKwargs",
+    "OutboundAuditKwargs",
     "GRPCAccessLogInterceptor",
     "AsyncGRPCAccessLogInterceptor",
     "instrument_grpc_server",

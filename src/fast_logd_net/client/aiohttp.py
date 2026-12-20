@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -213,6 +224,19 @@ def _build_trace_config(get_config: Any) -> Any:
     return trace_config
 
 
+if TYPE_CHECKING:
+
+    @overload
+    def create_aiohttp_trace_config(*, config: OutboundAuditConfig) -> Any: ...
+
+    @overload
+    def create_aiohttp_trace_config(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> Any: ...
+
+
 def create_aiohttp_trace_config(
     *,
     config: Optional[OutboundAuditConfig] = None,
@@ -221,6 +245,19 @@ def create_aiohttp_trace_config(
     """Create a standalone `aiohttp.TraceConfig` for explicit per-session auditing."""
     cfg = OutboundAuditConfig.coerce(config, **kwargs)
     return _build_trace_config(lambda: cfg)
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_aiohttp(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_aiohttp(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_aiohttp(

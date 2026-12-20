@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -221,6 +232,19 @@ async def _send_async_with_audit(
 class AuditNiquestsSession(_SyncSessionBase):  # type: ignore[misc]
     """Drop-in sync `niquests.Session` subclass with off-GIL auditing and trace propagation."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: OutboundAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
+
     def __init__(
         self,
         *,
@@ -244,6 +268,19 @@ class AuditNiquestsSession(_SyncSessionBase):  # type: ignore[misc]
 class AsyncAuditNiquestsSession(_AsyncSessionBase):  # type: ignore[misc]
     """Drop-in async `niquests.AsyncSession` subclass with off-GIL auditing and trace propagation."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: OutboundAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
+
     def __init__(
         self,
         *,
@@ -261,6 +298,19 @@ class AsyncAuditNiquestsSession(_AsyncSessionBase):  # type: ignore[misc]
             return await base_send(req, **kw)
 
         return await _send_async_with_audit(_call, request, self._audit_config, **kwargs)
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_niquests(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_niquests(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_niquests(

@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 from .._common import (
     BODYLESS_METHODS,
@@ -167,6 +178,19 @@ def _send_with_audit(
 class AuditSession(_SessionBase):  # type: ignore[misc]
     """Drop-in `requests.Session` subclass with off-GIL auditing and trace propagation."""
 
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: OutboundAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
+
     def __init__(
         self,
         *,
@@ -183,6 +207,31 @@ class AuditSession(_SessionBase):  # type: ignore[misc]
 
 class AuditHTTPAdapter(_HTTPAdapter):  # type: ignore[misc]
     """Mountable `requests.adapters.HTTPAdapter` with off-GIL auditing and trace propagation."""
+
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: OutboundAuditConfig,
+            pool_connections: int = 10,
+            pool_maxsize: int = 10,
+            max_retries: Any = 0,
+            pool_block: bool = False,
+        ) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            pool_connections: int = 10,
+            pool_maxsize: int = 10,
+            max_retries: Any = 0,
+            pool_block: bool = False,
+            **audit_kwargs: Unpack[OutboundAuditKwargs],
+        ) -> None: ...
 
     def __init__(
         self,
@@ -205,6 +254,19 @@ class AuditHTTPAdapter(_HTTPAdapter):  # type: ignore[misc]
 
     def send(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         return _send_with_audit(super().send, request, self._audit_config, *args, **kwargs)
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_requests(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_requests(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_requests(

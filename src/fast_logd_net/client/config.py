@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import logging
 from contextvars import ContextVar
-from typing import Any, Iterable, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence, Union
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 
 import fast_logd
 
@@ -118,6 +129,20 @@ class OutboundAuditConfig:
         self.respect_trace_sampled = respect_trace_sampled
         self.audit_graphql = audit_graphql
         self.audit_jsonrpc = audit_jsonrpc
+
+    if TYPE_CHECKING:
+
+        @overload
+        @classmethod
+        def coerce(cls, config: "OutboundAuditConfig") -> "OutboundAuditConfig": ...
+
+        @overload
+        @classmethod
+        def coerce(
+            cls,
+            config: None = None,
+            **kwargs: Unpack[OutboundAuditKwargs],
+        ) -> "OutboundAuditConfig": ...
 
     @classmethod
     def coerce(

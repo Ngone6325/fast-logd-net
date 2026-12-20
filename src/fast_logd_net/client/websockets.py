@@ -5,7 +5,18 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import OutboundAuditKwargs
 from urllib.parse import urlsplit
 
 import fast_logd
@@ -433,6 +444,19 @@ class _AuditSyncWSConn:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def instrument_websockets(*, config: OutboundAuditConfig) -> OutboundAuditConfig: ...
+
+    @overload
+    def instrument_websockets(
+        *,
+        config: None = None,
+        **kwargs: Unpack[OutboundAuditKwargs],
+    ) -> OutboundAuditConfig: ...
 
 
 def instrument_websockets(

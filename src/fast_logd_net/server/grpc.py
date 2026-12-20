@@ -6,7 +6,18 @@ import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence, Union
+
+if TYPE_CHECKING:
+    import sys
+    from typing import overload
+
+    if sys.version_info >= (3, 12):
+        from typing import Unpack
+    else:
+        from typing_extensions import Unpack
+
+    from .._types import GRPCAuditKwargs
 
 import fast_logd
 
@@ -201,6 +212,19 @@ def _handle_exc_status(
 
 class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
     """Sync `grpc.ServerInterceptor` supporting all 4 RPC types and off-GIL redaction."""
+
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: GRPCAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[GRPCAuditKwargs],
+        ) -> None: ...
 
     def __init__(
         self,
@@ -475,6 +499,19 @@ class GRPCAccessLogInterceptor(_SyncServerBase):  # type: ignore[misc]
 
 class AsyncGRPCAccessLogInterceptor(_AsyncServerBase):  # type: ignore[misc]
     """Async `grpc.aio.ServerInterceptor` supporting all 4 RPC types and off-GIL redaction."""
+
+    if TYPE_CHECKING:
+
+        @overload
+        def __init__(self, *, config: GRPCAuditConfig) -> None: ...
+
+        @overload
+        def __init__(
+            self,
+            *,
+            config: None = None,
+            **kwargs: Unpack[GRPCAuditKwargs],
+        ) -> None: ...
 
     def __init__(
         self,
