@@ -58,6 +58,7 @@ High-performance **inbound ASGI & outbound HTTP audit logging** for Python — p
 | **`tornado.httpclient`** | Sync & Async | `instrument_tornado_client()` | — | Covers `HTTPClient` & `AsyncHTTPClient`; deduplicates sync→async call; handles `HTTPClientError` & `raise_error=False` |
 | **`pycurl`** | Sync | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | Proxies C type `pycurl.Curl`; tracks `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`; use `.raw_curl` for `CurlMulti` |
 | **`grpcio` (gRPC)** | Sync & Async (`grpc.aio`) | `instrument_grpc_client()` | `GRPCAuditClientInterceptor` / `create_aio_grpc_client_interceptors()` | All 4 RPC types; `-bin` metadata placeholder; `grpc.StatusCode` log levels; streaming message counts |
+| **`websockets`** | Sync & Async | `instrument_websockets()` | — | Handshake `x-request-id` / W3C `traceparent` injection; URL query redaction; `tx`/`rx` counts & bytes; close code levels |
 
 > Package layout: `src/fast_logd_net/server/` (inbound adapters) and `src/fast_logd_net/client/` (outbound HTTP clients). All public APIs are re-exported at top-level `fast_logd_net`.
 
@@ -438,6 +439,8 @@ instrument_starlette(
 | `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | Parse/propagate W3C `traceparent`/`tracestate` (child spans outbound, echo inbound); optionally mint a root trace when missing |
 | `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | Deterministic BLAKE2b trace-ID sampling in `[0.0, 1.0]` while keeping errors and slow requests |
 | `respect_trace_sampled` | `False` | Honor upstream W3C `traceparent` unsampled flag (`00`) for normal requests |
+| `log_sse` / `log_websocket` | `True` / `False` | Zero-buffer SSE event/byte/TTFB counting (ASGI); opt-in WebSocket lifecycle auditing (`ws_rx_count`, `ws_tx_count`, `ws_close_code`) |
+| `audit_graphql` / `audit_jsonrpc` / `semantic_paths` | `False` / `False` / `()` | Zero-dep GraphQL (`operationName`, `errors[]`) and JSON-RPC 2.0 / MCP (`rpc_method`, `mcp_tool_name`, `resources/read` redaction, `isError`) semantic auditing |
 
 ### Outbound (`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`)
 
@@ -455,6 +458,7 @@ instrument_starlette(
 | `suppress_httpx_logger` (`instrument_httpx` only) | `True` | Raises stdlib `"httpx"` logger to `WARNING` to prevent duplicate unredacted URL logs |
 | `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | Propagate child-span `traceparent`/`tracestate` when active; optionally mint a root W3C trace |
 | `sample_rate` / `always_log_errors` / `always_log_slow` / `respect_trace_sampled` | `1.0` / `True` / `True` / `False` | Deterministic trace-ID sampling (consistent across inbound, outbound, and gRPC hops) |
+| `audit_graphql` / `audit_jsonrpc` | `False` / `False` | Extract GraphQL / JSON-RPC 2.0 / MCP metadata when `log_request_body` / `log_response_body` are enabled |
 
 > **Tip (W3C Trace Context + Sampling)**: All inbound adapters (ASGI, WSGI, `aiohttp.web`, Tornado, Sanic, gRPC) and all outbound adapters (11 HTTP clients + gRPC) share these exact 6 options. When `traceparent` arrives with no `X-Request-ID`, `trace_id` is set to the 32-hex W3C trace ID and JSONL logs include `span_id`, `parent_span_id`, `trace_flags`, and optional `tracestate`. When both `X-Request-ID` and `traceparent` arrive, `trace_id` keeps `X-Request-ID` and W3C ID is recorded under `w3c_trace_id`.
 

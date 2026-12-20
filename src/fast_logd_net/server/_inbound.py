@@ -20,6 +20,7 @@ from .._common import (
     redact_query_fast,
     select_raw_headers,
 )
+from .._semantic import apply_semantic_audit
 from .._trace import (
     TRACE_CONTEXT,
     TraceContext,
@@ -127,6 +128,9 @@ class InboundAuditConfig:
         always_log_errors: bool = True,
         always_log_slow: bool = True,
         respect_trace_sampled: bool = False,
+        audit_graphql: bool = False,
+        audit_jsonrpc: bool = False,
+        semantic_paths: Iterable[str] = (),
     ) -> None:
         self.explicit_client = client
         self.logger_name = logger_name
@@ -181,6 +185,9 @@ class InboundAuditConfig:
         self.always_log_errors = always_log_errors
         self.always_log_slow = always_log_slow
         self.respect_trace_sampled = respect_trace_sampled
+        self.audit_graphql = audit_graphql
+        self.audit_jsonrpc = audit_jsonrpc
+        self._semantic_paths: frozenset[str] = frozenset(semantic_paths)
 
     @property
     def wants_headers(self) -> bool:
@@ -316,7 +323,34 @@ class InboundAuditConfig:
     ) -> None:
         duration_ms = round(duration_ms, 3)
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
-        is_error = exc_text is not None or status_code >= 400
+        raw_payload: Optional[bytes] = req_body
+        req_buf_omitted = False
+        if not req_body_omitted and req_body_buf is not None:
+            raw_payload, req_buf_omitted = req_body_buf.finish()
+
+        resolved_resp_bytes: Optional[bytes] = resp_body
+        resp_buf_omitted = False
+        if not resp_body_omitted and resp_body_buf is not None:
+            resolved_resp_bytes, resp_buf_omitted = resp_body_buf.finish()
+
+        sem_fields: dict[str, Any] = {}
+        sem_level: Optional[str] = None
+        sem_tags: list[str] = []
+        if (self.audit_graphql or self.audit_jsonrpc) and (
+            not self._semantic_paths or path in self._semantic_paths
+        ):
+            sem_level, sem_tags = apply_semantic_audit(
+                sem_fields,
+                req_body=raw_payload,
+                resp_body=resolved_resp_bytes,
+                audit_graphql=self.audit_graphql,
+                audit_jsonrpc=self.audit_jsonrpc,
+                redact_keys=self.redact_keys_list,
+                redact_mask=self.redact_mask,
+                redactor=self.redactor,
+            )
+
+        is_error = exc_text is not None or status_code >= 400 or sem_level is not None
         if not should_emit_audit(
             sample_rate=self.sample_rate,
             always_log_errors=self.always_log_errors,
@@ -328,9 +362,9 @@ class InboundAuditConfig:
             is_slow=is_slow,
         ):
             return
-        if exc_text is not None or status_code >= 500:
+        if exc_text is not None or status_code >= 500 or sem_level == "ERROR":
             levelno, levelname = 40, "ERROR"
-        elif is_slow or (self.warn_on_4xx and status_code >= 400):
+        elif is_slow or sem_level == "WARNING" or (self.warn_on_4xx and status_code >= 400):
             levelno, levelname = 30, "WARNING"
         else:
             levelno, levelname = 20, "INFO"
@@ -342,9 +376,10 @@ class InboundAuditConfig:
         )
         full_target = f"{path}?{query_str}" if query_str else path
         slow_suffix = " [SLOW]" if is_slow else ""
+        sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
         summary = (
             f"{method} {full_target} {status_code} {duration_ms:.2f}ms "
-            f"client={client_ip}{slow_suffix}"
+            f"client={client_ip}{slow_suffix}{sem_suffix}"
         )
 
         fields: dict[str, Any] = {
@@ -362,19 +397,17 @@ class InboundAuditConfig:
             fields["route"] = route_path
         if is_slow:
             fields["slow"] = True
+        if sem_fields:
+            fields.update(sem_fields)
         attach_trace_fields(fields, trace_id, trace_ctx)
 
-        raw_payload: Optional[bytes] = req_body
         if req_body_omitted:
             fields["body_omitted"] = req_body_omitted
             summary = f"{summary} body=<omitted: {req_body_omitted}>"
-        elif req_body_buf is not None:
-            buf_bytes, buf_omitted = req_body_buf.finish()
-            if buf_omitted:
-                fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
-                summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
-            else:
-                raw_payload = buf_bytes
+        elif req_buf_omitted:
+            fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+            summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
+            raw_payload = None
 
         extra_pairs: Optional[dict[str, Any]] = None
         if resp_raw_headers:
@@ -386,19 +419,15 @@ class InboundAuditConfig:
 
         extra_payloads: Optional[dict[str, bytes]] = None
         max_bytes_map: Optional[dict[str, int]] = None
-        resolved_resp_bytes = resp_body
         if resp_body_omitted:
             fields["response_body_omitted"] = resp_body_omitted
             summary = f"{summary} response_body=<omitted: {resp_body_omitted}>"
-        elif resp_body_buf is not None:
-            buf_bytes, buf_omitted = resp_body_buf.finish()
-            if buf_omitted:
-                fields["response_body_omitted"] = (
-                    f"exceeds max_response_body_bytes ({self.max_response_body_bytes})"
-                )
-                summary = f"{summary} response_body=<omitted: exceeds {self.max_response_body_bytes}B>"
-            else:
-                resolved_resp_bytes = buf_bytes
+        elif resp_buf_omitted:
+            fields["response_body_omitted"] = (
+                f"exceeds max_response_body_bytes ({self.max_response_body_bytes})"
+            )
+            summary = f"{summary} response_body=<omitted: exceeds {self.max_response_body_bytes}B>"
+            resolved_resp_bytes = None
 
         if resolved_resp_bytes:
             extra_payloads = {"response_body": resolved_resp_bytes}

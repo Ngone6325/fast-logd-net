@@ -32,6 +32,8 @@ from .._common import (
     redact_query_fast,
     select_raw_headers,
 )
+from .._realtime import SSECounter, classify_ws_level, ws_msg_size
+from .._semantic import apply_semantic_audit
 from .._trace import (
     TRACE_CONTEXT,
     TraceContext,
@@ -82,6 +84,11 @@ class ASGIAccessLogMiddleware:
         always_log_errors: bool = True,
         always_log_slow: bool = True,
         respect_trace_sampled: bool = False,
+        log_sse: bool = True,
+        log_websocket: bool = False,
+        audit_graphql: bool = False,
+        audit_jsonrpc: bool = False,
+        semantic_paths: Iterable[str] = (),
     ) -> None:
         self.app = app
         self._explicit_client = client
@@ -132,9 +139,26 @@ class ASGIAccessLogMiddleware:
         self.always_log_errors = always_log_errors
         self.always_log_slow = always_log_slow
         self.respect_trace_sampled = respect_trace_sampled
+        self.log_sse = log_sse
+        self.log_websocket = log_websocket
+        self.audit_graphql = audit_graphql
+        self.audit_jsonrpc = audit_jsonrpc
+        self._semantic_paths: frozenset[str] = frozenset(semantic_paths)
+
+    def _wants_semantic(self, path: str) -> bool:
+        return (self.audit_graphql or self.audit_jsonrpc) and (
+            not self._semantic_paths or path in self._semantic_paths
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http":
+        scope_type = scope.get("type")
+        if scope_type == "websocket":
+            if self.log_websocket:
+                await self._handle_websocket(scope, receive, send)
+            else:
+                await self.app(scope, receive, send)
+            return
+        if scope_type != "http":
             await self.app(scope, receive, send)
             return
 
@@ -202,11 +226,12 @@ class ASGIAccessLogMiddleware:
                     client_ip = ip_str
 
         # Pass-through request body tap (zero double reads; bounded by max_body_bytes).
+        wants_semantic = self._wants_semantic(path)
         req_body_buf: Optional[BoundedBodyBuffer] = None
         active_receive: Receive = receive
 
         if (
-            self.log_body
+            (self.log_body or wants_semantic)
             and method not in BODYLESS_METHODS
             and self._should_tap_content_type(content_type_raw)
         ):
@@ -233,9 +258,12 @@ class ASGIAccessLogMiddleware:
         wants_resp_headers = self._log_all_resp_headers or bool(self._resp_header_whitelist)
         resp_raw_headers: Optional[list[tuple[bytes, bytes]]] = None
         resp_body_buf: Optional[BoundedBodyBuffer] = None
+        sse_counter: Optional[SSECounter] = None
+        resp_body_ended = True
+        start = time.perf_counter()
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status_code, resp_raw_headers, resp_body_buf
+            nonlocal status_code, resp_raw_headers, resp_body_buf, sse_counter, resp_body_ended
             msg_type = message.get("type")
             if msg_type == "http.response.start":
                 status_code = int(message.get("status", 200))
@@ -253,23 +281,30 @@ class ASGIAccessLogMiddleware:
                     message["headers"] = headers
                 if wants_resp_headers:
                     resp_raw_headers = headers
-                if self.log_response_body:
+                if self.log_response_body or wants_semantic or self.log_sse:
                     resp_ct = b""
                     for hk, hv in headers:
                         if hk.lower() == b"content-type":
                             resp_ct = hv
                             break
-                    if self._should_tap_content_type(resp_ct):
+                    if self.log_sse and b"text/event-stream" in resp_ct.lower():
+                        sse_counter = SSECounter(start)
+                        resp_body_ended = False
+                    if (self.log_response_body or wants_semantic) and self._should_tap_content_type(resp_ct):
                         resp_body_buf = BoundedBodyBuffer(
                             self.max_response_body_bytes, self.redact_sensitive
                         )
-            elif msg_type == "http.response.body" and resp_body_buf is not None:
+            elif msg_type == "http.response.body":
                 chunk: bytes = message.get("body", b"")
                 if chunk:
-                    resp_body_buf.append(chunk)
+                    if sse_counter is not None:
+                        sse_counter.feed(chunk)
+                    if resp_body_buf is not None:
+                        resp_body_buf.append(chunk)
+                if not message.get("more_body", False):
+                    resp_body_ended = True
             await send(message)
 
-        start = time.perf_counter()
         exc_text: Optional[str] = None
         try:
             await self.app(scope, active_receive, send_wrapper)
@@ -295,10 +330,238 @@ class ASGIAccessLogMiddleware:
                 resp_body_buf=resp_body_buf,
                 exc_text=exc_text,
                 trace_ctx=trace_ctx,
+                sse_counter=sse_counter,
+                sse_incomplete=(sse_counter is not None and not resp_body_ended),
+                wants_semantic=wants_semantic,
             )
             if ctx_token is not None:
                 TRACE_CONTEXT.reset(ctx_token)
             self.trace_id_var.reset(token)
+
+    async def _handle_websocket(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path: str = scope.get("path", "")
+        if path in self._exclude_paths or (
+            self._exclude_prefixes and path.startswith(self._exclude_prefixes)
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = scope.get("headers") or ()
+        incoming_tid: Optional[str] = None
+        forwarded_for: bytes = b""
+        real_ip: bytes = b""
+        traceparent_raw: Optional[str] = None
+        tracestate_raw: Optional[str] = None
+
+        for k, v in raw_headers:
+            kl = k.lower()
+            if incoming_tid is None and kl in self._trace_id_headers_bytes:
+                decoded = v.decode("latin-1").strip()
+                if decoded:
+                    incoming_tid = decoded
+            elif self.w3c_trace_context and kl == b"traceparent" and traceparent_raw is None:
+                traceparent_raw = v.decode("latin-1", errors="replace")
+            elif self.w3c_trace_context and kl == b"tracestate" and tracestate_raw is None:
+                tracestate_raw = v.decode("latin-1", errors="replace")
+            elif self.trust_proxy_headers:
+                if kl == b"x-forwarded-for" and not forwarded_for:
+                    forwarded_for = v
+                elif kl == b"x-real-ip" and not real_ip:
+                    real_ip = v
+
+        trace_ctx = build_inbound_trace_context(
+            w3c_enabled=self.w3c_trace_context,
+            generate_w3c=self.generate_w3c_trace,
+            traceparent_raw=traceparent_raw,
+            tracestate_raw=tracestate_raw,
+            sample_rate=self.sample_rate,
+        )
+        trace_id = (
+            incoming_tid
+            or (trace_ctx.trace_id if trace_ctx is not None else None)
+            or fast_logd.next_trace_id()
+        )
+        token = self.trace_id_var.set(trace_id)
+        ctx_token = TRACE_CONTEXT.set(trace_ctx) if trace_ctx is not None else None
+
+        client_info = scope.get("client")
+        client_ip = str(client_info[0]) if client_info else "unknown"
+        client_port = int(client_info[1] or 0) if client_info and len(client_info) > 1 else 0
+        if self.trust_proxy_headers:
+            if forwarded_for:
+                first_hop = forwarded_for.split(b",", 1)[0].strip().decode("latin-1")
+                if first_hop:
+                    client_ip = first_hop
+            elif real_ip:
+                ip_str = real_ip.strip().decode("latin-1")
+                if ip_str:
+                    client_ip = ip_str
+
+        query_bytes: bytes = scope.get("query_string") or b""
+        accepted = False
+        subprotocol: Optional[str] = None
+        rx_count = 0
+        tx_count = 0
+        rx_bytes = 0
+        tx_bytes = 0
+        close_code: Optional[int] = None
+        close_reason: Optional[str] = None
+        explicit_close = False
+        resp_hdr_name = self._response_trace_header_bytes
+        trace_id_bytes = trace_id.encode("latin-1") if resp_hdr_name is not None else b""
+        resp_traceparent_bytes = (
+            trace_ctx.to_traceparent().encode("latin-1")
+            if (self.w3c_trace_context and trace_ctx is not None)
+            else b""
+        )
+
+        async def ws_receive() -> Message:
+            nonlocal rx_count, rx_bytes, close_code
+            message = await receive()
+            mtype = message.get("type")
+            if mtype == "websocket.receive":
+                rx_count += 1
+                rx_bytes += ws_msg_size(message.get("text") if message.get("text") is not None else message.get("bytes"))
+            elif mtype == "websocket.disconnect":
+                if not explicit_close and message.get("code") is not None:
+                    close_code = int(message["code"])
+            return message
+
+        async def ws_send(message: Message) -> None:
+            nonlocal accepted, subprotocol, tx_count, tx_bytes, close_code, close_reason, explicit_close
+            mtype = message.get("type")
+            if mtype == "websocket.accept":
+                accepted = True
+                sp = message.get("subprotocol")
+                if sp:
+                    subprotocol = str(sp)
+                if resp_hdr_name is not None or resp_traceparent_bytes:
+                    headers = list(message.get("headers") or ())
+                    modified = False
+                    if resp_hdr_name is not None and not any(hk.lower() == resp_hdr_name for hk, _ in headers):
+                        headers.append((resp_hdr_name, trace_id_bytes))
+                        modified = True
+                    if resp_traceparent_bytes and not any(hk.lower() == b"traceparent" for hk, _ in headers):
+                        headers.append((b"traceparent", resp_traceparent_bytes))
+                        modified = True
+                    if modified:
+                        message["headers"] = headers
+            elif mtype == "websocket.send":
+                tx_count += 1
+                tx_bytes += ws_msg_size(message.get("text") if message.get("text") is not None else message.get("bytes"))
+            elif mtype == "websocket.close":
+                explicit_close = True
+                if message.get("code") is not None:
+                    close_code = int(message["code"])
+                reason = message.get("reason")
+                if reason:
+                    close_reason = str(reason)
+            await send(message)
+
+        start = time.perf_counter()
+        exc_text: Optional[str] = None
+        try:
+            await self.app(scope, ws_receive, ws_send)
+        except BaseException as exc:
+            exc_text = fast_logd.format_exc_info(exc, clean_traceback=self.clean_traceback)
+            raise
+        finally:
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 3)
+            try:
+                is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
+                levelno, levelname = classify_ws_level(close_code, exc_text=exc_text)
+                is_error = levelno >= 30
+                if levelno == 20 and is_slow:
+                    levelno, levelname = (30, "WARNING")
+                if should_emit_audit(
+                    sample_rate=self.sample_rate,
+                    always_log_errors=self.always_log_errors,
+                    always_log_slow=self.always_log_slow,
+                    respect_trace_sampled=self.respect_trace_sampled,
+                    trace_id=trace_id,
+                    trace_ctx=trace_ctx,
+                    is_error=is_error,
+                    is_slow=is_slow,
+                ):
+                    raw_query_str = query_bytes.decode("latin-1") if query_bytes else ""
+                    query_str = (
+                        redact_query_fast(raw_query_str, self._redact_keys_list, self.redact_mask, self._redactor)
+                        if raw_query_str
+                        else ""
+                    )
+                    full_target = f"{path}?{query_str}" if query_str else path
+                    code_label = str(close_code) if close_code is not None else ("ERR" if exc_text else "CLOSED")
+                    summary = (
+                        f"WS {full_target} {code_label} {duration_ms:.2f}ms "
+                        f"client={client_ip} rx={rx_count}({rx_bytes}B) tx={tx_count}({tx_bytes}B)"
+                    )
+                    fields: dict[str, Any] = {
+                        "direction": "inbound",
+                        "protocol": "websocket",
+                        "path": path,
+                        "duration_ms": duration_ms,
+                        "client_ip": client_ip,
+                        "client_port": client_port,
+                        "ws_accepted": accepted,
+                        "ws_rx_count": rx_count,
+                        "ws_tx_count": tx_count,
+                        "ws_rx_bytes": rx_bytes,
+                        "ws_tx_bytes": tx_bytes,
+                    }
+                    if query_str:
+                        fields["query"] = query_str
+                    route_obj = scope.get("route")
+                    route_path = getattr(route_obj, "path", None)
+                    if isinstance(route_path, str) and route_path:
+                        fields["route"] = route_path
+                    if close_code is not None:
+                        fields["ws_close_code"] = close_code
+                    if close_reason:
+                        fields["ws_close_reason"] = close_reason
+                    if subprotocol:
+                        fields["ws_subprotocol"] = subprotocol
+                    if is_slow:
+                        fields["slow"] = True
+                    attach_trace_fields(fields, trace_id, trace_ctx)
+
+                    client = self._explicit_client or fast_logd.get_client()
+                    if client is not None:
+                        if self._redactor is not None:
+                            client.emit_event(
+                                levelno,
+                                levelname,
+                                self.logger_name,
+                                summary,
+                                trace_id=trace_id,
+                                fields=fields,
+                                include_fields_in_text=False,
+                                raw_pairs=self._select_headers(raw_headers),
+                                raw_pairs_key="headers",
+                                redactor=self._redactor,
+                                exc_text=exc_text,
+                            )
+                        else:
+                            client.emit_event(
+                                levelno,
+                                levelname,
+                                self.logger_name,
+                                summary,
+                                trace_id=trace_id,
+                                fields=fields,
+                                include_fields_in_text=False,
+                                raw_pairs=self._select_headers(raw_headers),
+                                raw_pairs_key="headers",
+                                redact_keys=self._redact_keys_list,
+                                redact_mask=self.redact_mask,
+                                exc_text=exc_text,
+                            )
+                    else:
+                        fallback_logger = logging.getLogger(self.logger_name)
+                        fallback_logger.log(levelno, "%s", f"{summary}\n{exc_text}" if exc_text else summary)
+            finally:
+                if ctx_token is not None:
+                    TRACE_CONTEXT.reset(ctx_token)
+                self.trace_id_var.reset(token)
 
     def _should_tap_content_type(self, content_type_raw: bytes) -> bool:
         return content_type_matches(content_type_raw, self._body_content_types_bytes)
@@ -335,9 +598,37 @@ class ASGIAccessLogMiddleware:
         resp_body_buf: Optional[BoundedBodyBuffer],
         exc_text: Optional[str],
         trace_ctx: Optional[TraceContext] = None,
+        sse_counter: Optional[SSECounter] = None,
+        sse_incomplete: bool = False,
+        wants_semantic: bool = False,
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
-        is_error = exc_text is not None or status_code >= 400
+        req_bytes_peek: Optional[bytes] = None
+        req_omitted = False
+        if req_body_buf is not None:
+            req_bytes_peek, req_omitted = req_body_buf.finish()
+
+        resp_bytes_peek: Optional[bytes] = None
+        resp_omitted = False
+        if resp_body_buf is not None:
+            resp_bytes_peek, resp_omitted = resp_body_buf.finish()
+
+        sem_fields: dict[str, Any] = {}
+        sem_level: Optional[str] = None
+        sem_tags: list[str] = []
+        if wants_semantic:
+            sem_level, sem_tags = apply_semantic_audit(
+                sem_fields,
+                req_body=req_bytes_peek,
+                resp_body=resp_bytes_peek,
+                audit_graphql=self.audit_graphql,
+                audit_jsonrpc=self.audit_jsonrpc,
+                redact_keys=self._redact_keys_list,
+                redact_mask=self.redact_mask,
+                redactor=self._redactor,
+            )
+
+        is_error = exc_text is not None or status_code >= 400 or sem_level is not None
         if not should_emit_audit(
             sample_rate=self.sample_rate,
             always_log_errors=self.always_log_errors,
@@ -349,9 +640,9 @@ class ASGIAccessLogMiddleware:
             is_slow=is_slow,
         ):
             return
-        if exc_text is not None or status_code >= 500:
+        if exc_text is not None or status_code >= 500 or sem_level == "ERROR":
             levelno, levelname = 40, "ERROR"
-        elif is_slow or (self.warn_on_4xx and status_code >= 400):
+        elif is_slow or sem_level == "WARNING" or (self.warn_on_4xx and status_code >= 400):
             levelno, levelname = 30, "WARNING"
         else:
             levelno, levelname = 20, "INFO"
@@ -367,7 +658,8 @@ class ASGIAccessLogMiddleware:
         )
         full_target = f"{path}?{query_str}" if query_str else path
         slow_suffix = " [SLOW]" if is_slow else ""
-        summary = f"{method} {full_target} {status_code} {duration_ms:.2f}ms client={client_ip}{slow_suffix}"
+        sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
+        summary = f"{method} {full_target} {status_code} {duration_ms:.2f}ms client={client_ip}{slow_suffix}{sem_suffix}"
 
         fields: dict[str, Any] = {
             "direction": "inbound",
@@ -384,16 +676,19 @@ class ASGIAccessLogMiddleware:
             fields["route"] = route_path
         if is_slow:
             fields["slow"] = True
+        if sse_counter is not None:
+            sse_counter.apply_fields(fields, incomplete=sse_incomplete)
+        if sem_fields:
+            fields.update(sem_fields)
         attach_trace_fields(fields, trace_id, trace_ctx)
 
         raw_payload: Optional[bytes] = None
-        if req_body_buf is not None:
-            req_bytes, req_omitted = req_body_buf.finish()
+        if self.log_body and req_body_buf is not None:
             if req_omitted:
                 fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
                 summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
             else:
-                raw_payload = req_bytes
+                raw_payload = req_bytes_peek
 
         extra_pairs: Optional[dict[str, Any]] = None
         selected_resp_headers = self._select_response_headers(resp_raw_headers)
@@ -402,15 +697,14 @@ class ASGIAccessLogMiddleware:
 
         extra_payloads: Optional[dict[str, bytes]] = None
         max_bytes_map: Optional[dict[str, int]] = None
-        if resp_body_buf is not None:
-            resp_bytes, resp_omitted = resp_body_buf.finish()
+        if self.log_response_body and resp_body_buf is not None:
             if resp_omitted:
                 fields["response_body_omitted"] = (
                     f"exceeds max_response_body_bytes ({self.max_response_body_bytes})"
                 )
                 summary = f"{summary} response_body=<omitted: exceeds {self.max_response_body_bytes}B>"
-            elif resp_bytes:
-                extra_payloads = {"response_body": resp_bytes}
+            elif resp_bytes_peek:
+                extra_payloads = {"response_body": resp_bytes_peek}
                 if self.max_response_body_bytes != self.max_body_bytes:
                     max_bytes_map = {
                         "body": self.max_body_bytes,

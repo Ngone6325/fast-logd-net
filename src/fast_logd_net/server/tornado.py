@@ -353,6 +353,9 @@ def instrument_tornado(
     always_log_errors: bool = True,
     always_log_slow: bool = True,
     respect_trace_sampled: bool = False,
+    audit_graphql: bool = False,
+    audit_jsonrpc: bool = False,
+    semantic_paths: Iterable[str] = (),
 ) -> fast_logd.LogClient:
     """Instrument a `tornado.web.Application` with off-GIL auditing and silenced default access logs."""
     _require_tornado_web()
@@ -407,6 +410,9 @@ def instrument_tornado(
         always_log_errors=always_log_errors,
         always_log_slow=always_log_slow,
         respect_trace_sampled=respect_trace_sampled,
+        audit_graphql=audit_graphql,
+        audit_jsonrpc=audit_jsonrpc,
+        semantic_paths=semantic_paths,
     )
     _APP_CONFIGS[app] = cfg
     app.settings["log_function"] = _noop_log_function

@@ -184,6 +184,9 @@ class WSGIAccessLogMiddleware:
         always_log_errors: bool = True,
         always_log_slow: bool = True,
         respect_trace_sampled: bool = False,
+        audit_graphql: bool = False,
+        audit_jsonrpc: bool = False,
+        semantic_paths: Iterable[str] = (),
         route_getter: Optional[RouteGetter] = None,
     ) -> None:
         self.app = app
@@ -215,6 +218,9 @@ class WSGIAccessLogMiddleware:
             always_log_errors=always_log_errors,
             always_log_slow=always_log_slow,
             respect_trace_sampled=respect_trace_sampled,
+            audit_graphql=audit_graphql,
+            audit_jsonrpc=audit_jsonrpc,
+            semantic_paths=semantic_paths,
         )
         self._route_getter = route_getter
 
@@ -410,6 +416,9 @@ def instrument_wsgi(
     always_log_errors: bool = True,
     always_log_slow: bool = True,
     respect_trace_sampled: bool = False,
+    audit_graphql: bool = False,
+    audit_jsonrpc: bool = False,
+    semantic_paths: Iterable[str] = (),
     route_getter: Optional[RouteGetter] = None,
 ) -> WSGIAccessLogMiddleware:
     """Wrap any PEP 3333 WSGI callable with `WSGIAccessLogMiddleware` and optional `fast-logd` setup.
@@ -470,6 +479,9 @@ def instrument_wsgi(
         always_log_errors=always_log_errors,
         always_log_slow=always_log_slow,
         respect_trace_sampled=respect_trace_sampled,
+        audit_graphql=audit_graphql,
+        audit_jsonrpc=audit_jsonrpc,
+        semantic_paths=semantic_paths,
         route_getter=route_getter,
     )
 
@@ -523,6 +535,9 @@ def instrument_flask(
     always_log_errors: bool = True,
     always_log_slow: bool = True,
     respect_trace_sampled: bool = False,
+    audit_graphql: bool = False,
+    audit_jsonrpc: bool = False,
+    semantic_paths: Iterable[str] = (),
 ) -> fast_logd.LogClient:
     """One-line instrumentation for Flask applications with automatic `url_rule` route capture."""
     active_client = maybe_configure_fast_logd(
@@ -591,6 +606,9 @@ def instrument_flask(
         always_log_errors=always_log_errors,
         always_log_slow=always_log_slow,
         respect_trace_sampled=respect_trace_sampled,
+        audit_graphql=audit_graphql,
+        audit_jsonrpc=audit_jsonrpc,
+        semantic_paths=semantic_paths,
     )
 
     if auto_close_on_shutdown:

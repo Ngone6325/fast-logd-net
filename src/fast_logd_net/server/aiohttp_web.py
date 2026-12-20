@@ -109,6 +109,9 @@ def create_aiohttp_web_middleware(
     always_log_errors: bool = True,
     always_log_slow: bool = True,
     respect_trace_sampled: bool = False,
+    audit_graphql: bool = False,
+    audit_jsonrpc: bool = False,
+    semantic_paths: Iterable[str] = (),
 ) -> Callable[[Any, Callable[[Any], Awaitable[Any]]], Awaitable[Any]]:
     """Create an `aiohttp.web` middleware function backed by `fast-logd` off-GIL workers."""
     web_mod = _require_aiohttp_web()
@@ -140,6 +143,9 @@ def create_aiohttp_web_middleware(
         always_log_errors=always_log_errors,
         always_log_slow=always_log_slow,
         respect_trace_sampled=respect_trace_sampled,
+        audit_graphql=audit_graphql,
+        audit_jsonrpc=audit_jsonrpc,
+        semantic_paths=semantic_paths,
     )
 
     @web_mod.middleware
@@ -291,6 +297,9 @@ def instrument_aiohttp_web(
     always_log_errors: bool = True,
     always_log_slow: bool = True,
     respect_trace_sampled: bool = False,
+    audit_graphql: bool = False,
+    audit_jsonrpc: bool = False,
+    semantic_paths: Iterable[str] = (),
 ) -> fast_logd.LogClient:
     """Attach `fast-logd` audit middleware and cleanup flush hook to an `aiohttp.web.Application`."""
     _require_aiohttp_web()
@@ -345,6 +354,9 @@ def instrument_aiohttp_web(
         always_log_errors=always_log_errors,
         always_log_slow=always_log_slow,
         respect_trace_sampled=respect_trace_sampled,
+        audit_graphql=audit_graphql,
+        audit_jsonrpc=audit_jsonrpc,
+        semantic_paths=semantic_paths,
     )
     app.middlewares.insert(0, mw)
 

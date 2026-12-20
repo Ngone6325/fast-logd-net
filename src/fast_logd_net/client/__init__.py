@@ -72,6 +72,10 @@ from .urllib3 import (
     instrument_urllib3,
     uninstrument_urllib3,
 )
+from .websockets import (
+    instrument_websockets,
+    uninstrument_websockets,
+)
 
 __all__ = [
     "OutboundAuditConfig",
@@ -116,6 +120,8 @@ __all__ = [
     "create_aio_grpc_client_interceptors",
     "instrument_grpc_client",
     "uninstrument_grpc_client",
+    "instrument_websockets",
+    "uninstrument_websockets",
     "instrument_http_clients",
     "uninstrument_http_clients",
 ]

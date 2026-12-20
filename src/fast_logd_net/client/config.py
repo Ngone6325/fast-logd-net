@@ -19,6 +19,7 @@ from .._common import (
     redact_url_fast,
     select_raw_headers,
 )
+from .._semantic import apply_semantic_audit
 from .._trace import (
     TRACE_CONTEXT,
     TraceContext,
@@ -61,6 +62,8 @@ class OutboundAuditConfig:
         always_log_errors: bool = True,
         always_log_slow: bool = True,
         respect_trace_sampled: bool = False,
+        audit_graphql: bool = False,
+        audit_jsonrpc: bool = False,
     ) -> None:
         self._explicit_client = client
         self.logger_name = logger_name
@@ -113,6 +116,8 @@ class OutboundAuditConfig:
         self.always_log_errors = always_log_errors
         self.always_log_slow = always_log_slow
         self.respect_trace_sampled = respect_trace_sampled
+        self.audit_graphql = audit_graphql
+        self.audit_jsonrpc = audit_jsonrpc
 
     @classmethod
     def coerce(
@@ -214,7 +219,21 @@ class OutboundAuditConfig:
         exc: Optional[BaseException] = None,
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
-        is_error = exc is not None or (status_code is not None and status_code >= 400)
+        sem_fields: dict[str, Any] = {}
+        sem_level: Optional[str] = None
+        sem_tags: list[str] = []
+        if self.audit_graphql or self.audit_jsonrpc:
+            sem_level, sem_tags = apply_semantic_audit(
+                sem_fields,
+                req_body=request_body,
+                resp_body=response_body,
+                audit_graphql=self.audit_graphql,
+                audit_jsonrpc=self.audit_jsonrpc,
+                redact_keys=self._redact_keys_list,
+                redact_mask=self.redact_mask,
+                redactor=self._redactor,
+            )
+        is_error = exc is not None or (status_code is not None and status_code >= 400) or sem_level is not None
         trace_ctx: Optional[TraceContext] = TRACE_CONTEXT.get() if self.w3c_trace_context else None
         if not should_emit_audit(
             sample_rate=self.sample_rate,
@@ -227,9 +246,9 @@ class OutboundAuditConfig:
             is_slow=is_slow,
         ):
             return
-        if exc is not None or (status_code is not None and status_code >= 500):
+        if exc is not None or (status_code is not None and status_code >= 500) or sem_level == "ERROR":
             levelno, levelname = 40, "ERROR"
-        elif is_slow or (self.warn_on_4xx and status_code is not None and status_code >= 400):
+        elif is_slow or sem_level == "WARNING" or (self.warn_on_4xx and status_code is not None and status_code >= 400):
             levelno, levelname = 30, "WARNING"
         else:
             levelno, levelname = 20, "INFO"
@@ -246,7 +265,8 @@ class OutboundAuditConfig:
 
         status_label = str(status_code) if status_code is not None else f"ERR({type(exc).__name__})"
         slow_suffix = " [SLOW]" if is_slow else ""
-        summary = f"{library} {method_upper} {redacted_url} {status_label} {duration_ms:.2f}ms{slow_suffix}"
+        sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
+        summary = f"{library} {method_upper} {redacted_url} {status_label} {duration_ms:.2f}ms{slow_suffix}{sem_suffix}"
 
         fields: dict[str, Any] = {
             "direction": "outbound",
@@ -262,6 +282,8 @@ class OutboundAuditConfig:
             fields["slow"] = True
         if exc is not None:
             fields["error_type"] = type(exc).__name__
+        if sem_fields:
+            fields.update(sem_fields)
         attach_trace_fields(fields, trace_id, trace_ctx)
 
         if request_body_omitted:

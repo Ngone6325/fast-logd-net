@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fast-logd-net"
-version = "0.6.0"
-description = "Inbound web/gRPC (ASGI/WSGI/aiohttp.web/Tornado/Sanic/gRPC) & outbound HTTP/gRPC (11 HTTP clients + gRPC) audit logging with W3C Trace Context, sampling, and fast-logd off-GIL redaction"
+version = "0.7.0"
+description = "Inbound web/gRPC/WS/SSE (ASGI/WSGI/aiohttp.web/Tornado/Sanic/gRPC) & outbound HTTP/gRPC/WS audit logging with W3C Trace Context, sampling, GraphQL/JSON-RPC/MCP semantics, and fast-logd off-GIL redaction"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10,<3.16"
@@ -27,6 +27,11 @@ keywords = [
     "pycurl",
     "grpc",
     "grpcio",
+    "websocket",
+    "sse",
+    "graphql",
+    "jsonrpc",
+    "mcp",
     "http-client",
     "logging",
     "audit-log",
@@ -99,6 +104,9 @@ pycurl = [
 ]
 grpc = [
     "grpcio>=1.54",
+]
+websockets = [
+    "websockets>=12",
 ]
 all = [
     "fastapi>=0.110",

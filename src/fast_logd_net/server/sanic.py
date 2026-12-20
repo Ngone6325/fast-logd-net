@@ -74,6 +74,9 @@ def instrument_sanic(
     always_log_errors: bool = True,
     always_log_slow: bool = True,
     respect_trace_sampled: bool = False,
+    audit_graphql: bool = False,
+    audit_jsonrpc: bool = False,
+    semantic_paths: Iterable[str] = (),
 ) -> fast_logd.LogClient:
     """Attach native request/response audit middlewares and shutdown flush to a Sanic app."""
     active_client = maybe_configure_fast_logd(
@@ -127,6 +130,9 @@ def instrument_sanic(
         always_log_errors=always_log_errors,
         always_log_slow=always_log_slow,
         respect_trace_sampled=respect_trace_sampled,
+        audit_graphql=audit_graphql,
+        audit_jsonrpc=audit_jsonrpc,
+        semantic_paths=semantic_paths,
     )
 
     async def _on_request(request: Any) -> None:

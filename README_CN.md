@@ -57,6 +57,7 @@
 | **`tornado.httpclient`** | 同步 & 异步 | `instrument_tornado_client()` | — | 覆盖 `HTTPClient` 与 `AsyncHTTPClient`；同步调用内部异步去重；支持 `HTTPClientError` 与 `raise_error=False` |
 | **`pycurl`** | 同步 | `instrument_pycurl()` | `AuditCurl` / `create_audit_curl()` | 代理 C 扩展类型 `pycurl.Curl`；兼容 `WRITEDATA`/`WRITEFUNCTION`/`HEADERFUNCTION`；`CurlMulti` 请使用 `.raw_curl` |
 | **`grpcio`（gRPC）** | 同步 & 异步（`grpc.aio`） | `instrument_grpc_client()` | `GRPCAuditClientInterceptor` / `create_aio_grpc_client_interceptors()` | 全 4 种 RPC 类型；`-bin` 元数据安全占位；`grpc.StatusCode` 日志分级；流式仅计数 |
+| **`websockets`** | 同步 & 异步 | `instrument_websockets()` | — | 握手注入 `x-request-id` / W3C `traceparent`；URL 参数脱敏；`tx`/`rx` 消息数与字节数；关闭码分级 |
 
 > 源码目录结构：`src/fast_logd_net/server/`（入站服务端适配器）与 `src/fast_logd_net/client/`（出站 HTTP 客户端），全部公开 API 均在顶层 `fast_logd_net` 统一导出。
 
@@ -438,6 +439,8 @@ instrument_starlette(
 | `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | 解析与透传 W3C `traceparent`/`tracestate`（出站自动生成子 `span_id`，入站自动回写）；可选在缺失时生成根链路 |
 | `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | 基于 BLAKE2b 的确定性 `trace_id` 采样 `[0.0, 1.0]`，默认全量保留异常与慢请求 |
 | `respect_trace_sampled` | `False` | 是否对正常请求尊重上游 `traceparent` 未采样标记（`00`） |
+| `log_sse` / `log_websocket` | `True` / `False` | 零缓冲 SSE 事件/字节/TTFB 计数（ASGI）；按需开启 WebSocket 生命周期审计（收发计数、字节数、关闭码） |
+| `audit_graphql` / `audit_jsonrpc` / `semantic_paths` | `False` / `False` / `()` | 零依赖 GraphQL（`operationName`、`errors[]`）与 JSON-RPC 2.0 / MCP（`rpc_method`、`mcp_tool_name`、`resources/read` 脱敏、`isError`）语义审计 |
 
 ### 出站审计（`OutboundAuditConfig` / `instrument_http_clients` / `instrument_httpx` / `instrument_httpx2` / `instrument_requests` / `instrument_niquests` / `instrument_aiohttp` / `instrument_urllib3` / `instrument_urllib`）
 
@@ -455,6 +458,7 @@ instrument_starlette(
 | `suppress_httpx_logger`（仅 `instrument_httpx`） | `True` | 自动将 `httpx` 原生 logger 提升至 `WARNING`，避免重复记录与明文 URL 泄露 |
 | `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | 透传子 span `traceparent`/`tracestate`；可选在无上游上下文时生成根 W3C 链路 |
 | `sample_rate` / `always_log_errors` / `always_log_slow` / `respect_trace_sampled` | `1.0` / `True` / `True` / `False` | 跨入站/出站/gRPC 一致的确定性 `trace_id` 采样策略 |
+| `audit_graphql` / `audit_jsonrpc` | `False` / `False` | 在开启请求/响应体采集时自动提取 GraphQL / JSON-RPC 2.0 / MCP 语义字段 |
 
 > **说明（W3C Trace Context + 采样策略）**：上述 6 个参数在全部入站（ASGI、WSGI、`aiohttp.web`、Tornado、Sanic、gRPC）与出站（11 个 HTTP 客户端 + gRPC）适配器中行为完全一致。当请求携带 `traceparent` 且无 `X-Request-ID` 时，日志 `trace_id` 直接取 32 位 W3C Trace ID，JSONL 附带 `span_id`、`parent_span_id`、`trace_flags` 及可选 `tracestate`；若同时存在 `X-Request-ID`，`trace_id` 保持 `X-Request-ID`，W3C Trace ID 记录在 `w3c_trace_id` 字段中。
 

@@ -73,6 +73,7 @@ from .client import (
     instrument_tornado_client,
     instrument_urllib,
     instrument_urllib3,
+    instrument_websockets,
     uninstrument_aiohttp,
     uninstrument_curl_cffi,
     uninstrument_grpc_client,
@@ -86,9 +87,10 @@ from .client import (
     uninstrument_tornado_client,
     uninstrument_urllib,
     uninstrument_urllib3,
+    uninstrument_websockets,
 )
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "__version__",
@@ -169,6 +171,8 @@ __all__ = [
     "create_aio_grpc_client_interceptors",
     "instrument_grpc_client",
     "uninstrument_grpc_client",
+    "instrument_websockets",
+    "uninstrument_websockets",
     "instrument_http_clients",
     "uninstrument_http_clients",
 ]
