@@ -42,6 +42,26 @@ def _require_grpc() -> tuple[Any, Any]:
 _SyncBaseCls = _grpc.ClientCallDetails if _grpc is not None else object
 _AioBaseCls = _grpc_aio.ClientCallDetails if _grpc_aio is not None else object
 
+if _grpc is not None:
+    _SYNC_INTERCEPTOR_BASES: tuple[type, ...] = (
+        _grpc.UnaryUnaryClientInterceptor,
+        _grpc.UnaryStreamClientInterceptor,
+        _grpc.StreamUnaryClientInterceptor,
+        _grpc.StreamStreamClientInterceptor,
+    )
+else:
+    _SYNC_INTERCEPTOR_BASES = (object,)
+
+if _grpc_aio is not None:
+    _AIO_INTERCEPTOR_BASES: tuple[type, ...] = (
+        _grpc_aio.UnaryUnaryClientInterceptor,
+        _grpc_aio.UnaryStreamClientInterceptor,
+        _grpc_aio.StreamUnaryClientInterceptor,
+        _grpc_aio.StreamStreamClientInterceptor,
+    )
+else:
+    _AIO_INTERCEPTOR_BASES = (object,)
+
 
 class _SyncCallDetails(
     collections.namedtuple(
@@ -215,12 +235,7 @@ class _SyncStreamCallProxy:
         return getattr(self._call, name)
 
 
-class GRPCAuditClientInterceptor(
-    _grpc.UnaryUnaryClientInterceptor if _grpc is not None else object,  # type: ignore[misc]
-    _grpc.UnaryStreamClientInterceptor if _grpc is not None else object,  # type: ignore[misc]
-    _grpc.StreamUnaryClientInterceptor if _grpc is not None else object,  # type: ignore[misc]
-    _grpc.StreamStreamClientInterceptor if _grpc is not None else object,  # type: ignore[misc]
-):
+class GRPCAuditClientInterceptor(*_SYNC_INTERCEPTOR_BASES):  # type: ignore[misc]
     """Sync gRPC client interceptor for all 4 RPC types with trace propagation and redaction."""
 
     def __init__(
@@ -765,12 +780,7 @@ class _AsyncStreamStreamCallProxy(
         await self._call.done_writing()
 
 
-class AsyncGRPCAuditClientInterceptor(
-    _grpc_aio.UnaryUnaryClientInterceptor if _grpc_aio is not None else object,  # type: ignore[misc]
-    _grpc_aio.UnaryStreamClientInterceptor if _grpc_aio is not None else object,  # type: ignore[misc]
-    _grpc_aio.StreamUnaryClientInterceptor if _grpc_aio is not None else object,  # type: ignore[misc]
-    _grpc_aio.StreamStreamClientInterceptor if _grpc_aio is not None else object,  # type: ignore[misc]
-):
+class AsyncGRPCAuditClientInterceptor(*_AIO_INTERCEPTOR_BASES):  # type: ignore[misc]
     """Async `grpc.aio` client interceptor for all 4 RPC types with trace propagation and redaction."""
 
     def __init__(
