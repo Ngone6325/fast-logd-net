@@ -1030,11 +1030,12 @@ def test_end_to_end_inbound_fastapi_to_all_outbound_clients_trace_propagation(
     inbound = [r for r in rows if r["logger"] == "asgi.access"]
     outbound = [r for r in rows if r["logger"] == "http.client"]
 
-    assert len(inbound) == 1
+    assert [r["phase"] for r in inbound] == ["request", "response"]
     assert len(outbound) == 7
     assert inbound[0]["trace_id"] == "e2e-trace-777"
+    assert inbound[1]["trace_id"] == "e2e-trace-777"
     assert inbound[0]["request_body"]["password"] == "******"
-    assert inbound[0]["response_body"]["secret_receipt"] == "******"
+    assert inbound[1]["response_body"]["secret_receipt"] == "******"
     assert {r["library"] for r in outbound} == {
         "httpx",
         "httpx2",

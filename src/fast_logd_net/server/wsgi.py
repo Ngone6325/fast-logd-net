@@ -44,42 +44,70 @@ def _extract_environ_headers(environ: WSGIEnviron) -> list[tuple[bytes, bytes]]:
 class _WSGIBodyTap:
     """Pass-through `wsgi.input` tap feeding a bounded buffer without double reading."""
 
-    __slots__ = ("_stream", "_buf")
+    __slots__ = ("_stream", "_buf", "_content_length", "_on_complete", "_bytes_read", "_done")
 
-    def __init__(self, stream: Any, buf: BoundedBodyBuffer) -> None:
+    def __init__(
+        self,
+        stream: Any,
+        buf: BoundedBodyBuffer,
+        *,
+        content_length: Optional[int] = None,
+        on_complete: Optional[Callable[[], None]] = None,
+    ) -> None:
         self._stream = stream
         self._buf = buf
+        self._content_length = content_length
+        self._on_complete = on_complete
+        self._bytes_read = 0
+        self._done = False
+
+    def _finish_notify(self) -> None:
+        if not self._done:
+            self._done = True
+            if self._on_complete is not None:
+                self._on_complete()
+
+    def _record(self, chunk: bytes) -> None:
+        if chunk:
+            self._buf.append(chunk)
+            if self._on_complete is not None:
+                self._bytes_read += len(chunk)
+                if self._content_length is not None and self._bytes_read >= self._content_length:
+                    self._finish_notify()
+        elif self._on_complete is not None:
+            self._finish_notify()
 
     def read(self, size: int = -1) -> bytes:
         chunk = self._stream.read() if size is None or size < 0 else self._stream.read(size)
-        if chunk:
-            self._buf.append(chunk)
+        self._record(chunk)
         return chunk
 
     def read1(self, size: int = -1) -> bytes:
         fn = getattr(self._stream, "read1", self._stream.read)
         chunk = fn() if size is None or size < 0 else fn(size)
-        if chunk:
-            self._buf.append(chunk)
+        self._record(chunk)
         return chunk
 
     def readinto(self, b: Any) -> int:
         n = self._stream.readinto(b)
         if n:
-            self._buf.append(bytes(memoryview(b)[:n]))
+            self._record(bytes(memoryview(b)[:n]))
+        else:
+            self._record(b"")
         return n
 
     def readline(self, size: int = -1) -> bytes:
         chunk = self._stream.readline() if size is None or size < 0 else self._stream.readline(size)
-        if chunk:
-            self._buf.append(chunk)
+        self._record(chunk)
         return chunk
 
     def readlines(self, hint: int = -1) -> list[bytes]:
         lines = self._stream.readlines() if hint is None or hint < 0 else self._stream.readlines(hint)
         for line in lines:
             if line:
-                self._buf.append(line)
+                self._record(line)
+        if hint is None or hint < 0:
+            self._finish_notify()
         return lines
 
     def __iter__(self) -> Iterator[bytes]:
@@ -88,8 +116,9 @@ class _WSGIBodyTap:
     def __next__(self) -> bytes:
         chunk = self._stream.readline()
         if not chunk:
+            self._finish_notify()
             raise StopIteration
-        self._buf.append(chunk)
+        self._record(chunk)
         return chunk
 
     def __getattr__(self, name: str) -> Any:
@@ -167,6 +196,7 @@ class WSGIAccessLogMiddleware:
         log_response_headers: Union[bool, Iterable[str]] = False,
         log_request_body: bool = False,
         log_response_body: bool = False,
+        split_request_response: bool = True,
         log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
         max_body_bytes: int = 4096,
         max_response_body_bytes: Optional[int] = None,
@@ -177,6 +207,7 @@ class WSGIAccessLogMiddleware:
         warn_on_4xx: bool = True,
         exclude_paths: Iterable[str] = (),
         exclude_prefixes: Iterable[str] = (),
+        exclude_methods: Iterable[str] = (),
         trust_proxy_headers: bool = False,
         clean_traceback: bool = True,
         w3c_trace_context: bool = True,
@@ -203,6 +234,7 @@ class WSGIAccessLogMiddleware:
             log_response_headers=log_response_headers,
             log_request_body=log_request_body,
             log_response_body=log_response_body,
+            split_request_response=split_request_response,
             log_body_content_types=log_body_content_types,
             max_body_bytes=max_body_bytes,
             max_response_body_bytes=max_response_body_bytes,
@@ -213,6 +245,7 @@ class WSGIAccessLogMiddleware:
             warn_on_4xx=warn_on_4xx,
             exclude_paths=exclude_paths,
             exclude_prefixes=exclude_prefixes,
+            exclude_methods=exclude_methods,
             trust_proxy_headers=trust_proxy_headers,
             clean_traceback=clean_traceback,
             w3c_trace_context=w3c_trace_context,
@@ -234,7 +267,8 @@ class WSGIAccessLogMiddleware:
         script_name = str(environ.get("SCRIPT_NAME") or "")
         path_info = str(environ.get("PATH_INFO") or "")
         path = f"{script_name}{path_info}" if script_name else path_info
-        if cfg.is_excluded(path):
+        method = str(environ.get("REQUEST_METHOD") or "GET").upper()
+        if cfg.is_excluded(path, method):
             return self.app(environ, start_response)
 
         raw_headers = _extract_environ_headers(environ)
@@ -250,12 +284,40 @@ class WSGIAccessLogMiddleware:
             )
         )
         tokens = cfg.bind_trace(trace_id, trace_ctx)
-        method = str(environ.get("REQUEST_METHOD") or "GET").upper()
         query_raw = str(environ.get("QUERY_STRING") or "")
 
         req_body_buf: Optional[BoundedBodyBuffer] = None
         multipart_tap: Optional[MultipartSummaryTap] = None
         orig_input = environ.get("wsgi.input")
+        req_emitted = False
+
+        def _emit_req_once() -> None:
+            nonlocal req_emitted
+            if not cfg.split_request_response or req_emitted:
+                return
+            req_emitted = True
+            cfg.emit_request(
+                method=method,
+                path=path,
+                query_str_raw=query_raw,
+                client_ip=client_ip,
+                client_port=client_port,
+                trace_id=trace_id,
+                raw_headers=raw_headers if cfg.wants_headers else None,
+                req_body_buf=req_body_buf,
+                trace_ctx=trace_ctx,
+            )
+
+        content_length_int: Optional[int] = None
+        cl_raw = environ.get("CONTENT_LENGTH")
+        if cl_raw not in (None, ""):
+            try:
+                parsed_cl = int(cl_raw)
+                if parsed_cl >= 0:
+                    content_length_int = parsed_cl
+            except (TypeError, ValueError):
+                content_length_int = None
+
         if orig_input is not None and method not in BODYLESS_METHODS:
             if cfg.log_multipart_summary:
                 boundary = extract_multipart_boundary(content_type_raw)
@@ -263,7 +325,11 @@ class WSGIAccessLogMiddleware:
                     multipart_tap = MultipartSummaryTap(
                         boundary, include_values=cfg.log_multipart_values
                     )
-            if cfg.log_request_body and cfg.should_tap_content_type(content_type_raw):
+            if (
+                cfg.log_request_body
+                and content_length_int != 0
+                and cfg.should_tap_content_type(content_type_raw)
+            ):
                 req_body_buf = BoundedBodyBuffer(cfg.max_body_bytes, cfg.redact_sensitive)
             if multipart_tap is not None or req_body_buf is not None:
                 environ = dict(environ)
@@ -278,7 +344,15 @@ class WSGIAccessLogMiddleware:
                             self._a.append(chunk)
                             self._b.append(chunk)
                     active_tap = _TeeTap(req_body_buf, multipart_tap)
-                environ["wsgi.input"] = _WSGIBodyTap(orig_input, active_tap)
+                environ["wsgi.input"] = _WSGIBodyTap(
+                    orig_input,
+                    active_tap,
+                    content_length=content_length_int,
+                    on_complete=_emit_req_once if (cfg.split_request_response and req_body_buf is not None) else None,
+                )
+
+        if req_body_buf is None and cfg.split_request_response:
+            _emit_req_once()
 
         status_code = 500
         resp_raw_headers: Optional[list[tuple[bytes, bytes]]] = None
@@ -342,6 +416,8 @@ class WSGIAccessLogMiddleware:
                     if self._route_getter is not None
                     else environ.get("fast_logd.route")
                 )
+                if cfg.split_request_response:
+                    _emit_req_once()
                 cfg.emit(
                     method=method,
                     path=path,
@@ -419,6 +495,7 @@ def instrument_wsgi(
     log_response_headers: Union[bool, Iterable[str]] = False,
     log_request_body: bool = False,
     log_response_body: bool = False,
+    split_request_response: bool = True,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
     max_response_body_bytes: Optional[int] = None,
@@ -429,6 +506,7 @@ def instrument_wsgi(
     warn_on_4xx: bool = True,
     exclude_paths: Iterable[str] = ("/health", "/metrics"),
     exclude_prefixes: Iterable[str] = (),
+    exclude_methods: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
     w3c_trace_context: bool = True,
@@ -484,6 +562,7 @@ def instrument_wsgi(
         log_response_headers=log_response_headers,
         log_request_body=log_request_body,
         log_response_body=log_response_body,
+        split_request_response=split_request_response,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,
         max_response_body_bytes=max_response_body_bytes,
@@ -494,6 +573,7 @@ def instrument_wsgi(
         warn_on_4xx=warn_on_4xx,
         exclude_paths=exclude_paths,
         exclude_prefixes=exclude_prefixes,
+        exclude_methods=exclude_methods,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
         w3c_trace_context=w3c_trace_context,
@@ -542,6 +622,7 @@ def instrument_flask(
     log_response_headers: Union[bool, Iterable[str]] = False,
     log_request_body: bool = False,
     log_response_body: bool = False,
+    split_request_response: bool = True,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
     max_response_body_bytes: Optional[int] = None,
@@ -552,6 +633,7 @@ def instrument_flask(
     warn_on_4xx: bool = True,
     exclude_paths: Iterable[str] = ("/health", "/metrics"),
     exclude_prefixes: Iterable[str] = (),
+    exclude_methods: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
     w3c_trace_context: bool = True,
@@ -615,6 +697,7 @@ def instrument_flask(
         log_response_headers=log_response_headers,
         log_request_body=log_request_body,
         log_response_body=log_response_body,
+        split_request_response=split_request_response,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,
         max_response_body_bytes=max_response_body_bytes,
@@ -625,6 +708,7 @@ def instrument_flask(
         warn_on_4xx=warn_on_4xx,
         exclude_paths=exclude_paths,
         exclude_prefixes=exclude_prefixes,
+        exclude_methods=exclude_methods,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
         w3c_trace_context=w3c_trace_context,

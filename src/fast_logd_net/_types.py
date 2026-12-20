@@ -106,6 +106,7 @@ class InboundAppKwargs(TypedDict, total=False):
     log_response_headers: Union[bool, Iterable[str]]
     log_request_body: bool
     log_response_body: bool
+    split_request_response: bool
     log_body_content_types: Sequence[str]
     max_body_bytes: int
     max_response_body_bytes: Optional[int]
@@ -115,6 +116,7 @@ class InboundAppKwargs(TypedDict, total=False):
     slow_request_ms: Optional[float]
     warn_on_4xx: bool
     exclude_prefixes: Iterable[str]
+    exclude_methods: Iterable[str]
     trust_proxy_headers: bool
     clean_traceback: bool
     w3c_trace_context: bool

@@ -73,6 +73,7 @@ class ASGIAccessLogMiddleware:
         log_response_headers: Union[bool, Iterable[str]] = False,
         log_request_body: bool = False,
         log_response_body: bool = False,
+        split_request_response: bool = True,
         log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
         max_body_bytes: int = 4096,
         max_response_body_bytes: Optional[int] = None,
@@ -83,6 +84,7 @@ class ASGIAccessLogMiddleware:
         warn_on_4xx: bool = True,
         exclude_paths: Iterable[str] = (),
         exclude_prefixes: Iterable[str] = (),
+        exclude_methods: Iterable[str] = (),
         trust_proxy_headers: bool = False,
         clean_traceback: bool = True,
         w3c_trace_context: bool = True,
@@ -121,6 +123,7 @@ class ASGIAccessLogMiddleware:
 
         self.log_request_body = log_request_body
         self.log_response_body = log_response_body
+        self.split_request_response = split_request_response
         self._body_content_types_bytes: tuple[bytes, ...] = tuple(
             ct.strip().lower().encode("latin-1") for ct in log_body_content_types if ct.strip()
         )
@@ -140,6 +143,9 @@ class ASGIAccessLogMiddleware:
         self.warn_on_4xx = warn_on_4xx
         self._exclude_paths: frozenset[str] = frozenset(exclude_paths)
         self._exclude_prefixes: tuple[str, ...] = tuple(exclude_prefixes)
+        self._exclude_methods: frozenset[str] = frozenset(
+            m.strip().upper() for m in exclude_methods if m and m.strip()
+        )
         self.trust_proxy_headers = trust_proxy_headers
         self.clean_traceback = clean_traceback
         self.w3c_trace_context = w3c_trace_context
@@ -174,8 +180,11 @@ class ASGIAccessLogMiddleware:
             return
 
         path: str = scope.get("path", "")
-        if path in self._exclude_paths or (
-            self._exclude_prefixes and path.startswith(self._exclude_prefixes)
+        method: str = scope.get("method", "GET")
+        if (
+            path in self._exclude_paths
+            or (self._exclude_prefixes and path.startswith(self._exclude_prefixes))
+            or (self._exclude_methods and method.upper() in self._exclude_methods)
         ):
             await self.app(scope, receive, send)
             return
@@ -224,7 +233,6 @@ class ASGIAccessLogMiddleware:
         token = self.trace_id_var.set(trace_id)
         ctx_token = TRACE_CONTEXT.set(trace_ctx) if trace_ctx is not None else None
 
-        method: str = scope.get("method", "GET")
         query_bytes: bytes = scope.get("query_string") or b""
         client_info = scope.get("client")
         client_ip = str(client_info[0]) if client_info else "unknown"
@@ -259,17 +267,82 @@ class ASGIAccessLogMiddleware:
             ):
                 req_body_buf = BoundedBodyBuffer(self.max_body_bytes, self.redact_sensitive)
 
+        req_emitted = False
+        if req_body_buf is None and self.split_request_response:
+            req_emitted = True
+            self._emit_request_event(
+                method=method,
+                path=path,
+                query_bytes=query_bytes,
+                scope=scope,
+                client_ip=client_ip,
+                client_port=client_port,
+                trace_id=trace_id,
+                raw_headers=raw_headers,
+                req_body_buf=None,
+                trace_ctx=trace_ctx,
+                wants_semantic=wants_semantic,
+                req_content_type=content_type_raw,
+                req_content_encoding=req_content_encoding,
+            )
+
         if req_body_buf is not None or multipart_tap is not None:
 
             async def receive_tap() -> Message:
+                nonlocal req_emitted
                 message = await receive()
-                if message.get("type") == "http.request":
+                msg_type = message.get("type")
+                if msg_type == "http.request":
                     chunk: bytes = message.get("body", b"")
                     if chunk:
                         if req_body_buf is not None:
                             req_body_buf.append(chunk)
                         if multipart_tap is not None:
                             multipart_tap.append(chunk)
+                    if (
+                        self.split_request_response
+                        and not req_emitted
+                        and req_body_buf is not None
+                        and not message.get("more_body", False)
+                    ):
+                        req_emitted = True
+                        self._emit_request_event(
+                            method=method,
+                            path=path,
+                            query_bytes=query_bytes,
+                            scope=scope,
+                            client_ip=client_ip,
+                            client_port=client_port,
+                            trace_id=trace_id,
+                            raw_headers=raw_headers,
+                            req_body_buf=req_body_buf,
+                            trace_ctx=trace_ctx,
+                            wants_semantic=wants_semantic,
+                            req_content_type=content_type_raw,
+                            req_content_encoding=req_content_encoding,
+                        )
+                elif (
+                    msg_type == "http.disconnect"
+                    and self.split_request_response
+                    and not req_emitted
+                    and req_body_buf is not None
+                ):
+                    req_emitted = True
+                    self._emit_request_event(
+                        method=method,
+                        path=path,
+                        query_bytes=query_bytes,
+                        scope=scope,
+                        client_ip=client_ip,
+                        client_port=client_port,
+                        trace_id=trace_id,
+                        raw_headers=raw_headers,
+                        req_body_buf=req_body_buf,
+                        trace_ctx=trace_ctx,
+                        wants_semantic=wants_semantic,
+                        req_content_type=content_type_raw,
+                        req_content_encoding=req_content_encoding,
+                    )
                 return message
 
             active_receive = receive_tap
@@ -346,6 +419,23 @@ class ASGIAccessLogMiddleware:
             raise
         finally:
             duration_ms = round((time.perf_counter() - start) * 1000.0, 3)
+            if self.split_request_response and not req_emitted:
+                req_emitted = True
+                self._emit_request_event(
+                    method=method,
+                    path=path,
+                    query_bytes=query_bytes,
+                    scope=scope,
+                    client_ip=client_ip,
+                    client_port=client_port,
+                    trace_id=trace_id,
+                    raw_headers=raw_headers,
+                    req_body_buf=req_body_buf,
+                    trace_ctx=trace_ctx,
+                    wants_semantic=wants_semantic,
+                    req_content_type=content_type_raw,
+                    req_content_encoding=req_content_encoding,
+                )
             self._emit_access_event(
                 method=method,
                 path=path,
@@ -377,8 +467,11 @@ class ASGIAccessLogMiddleware:
 
     async def _handle_websocket(self, scope: Scope, receive: Receive, send: Send) -> None:
         path: str = scope.get("path", "")
-        if path in self._exclude_paths or (
-            self._exclude_prefixes and path.startswith(self._exclude_prefixes)
+        method: str = scope.get("method", "GET")
+        if (
+            path in self._exclude_paths
+            or (self._exclude_prefixes and path.startswith(self._exclude_prefixes))
+            or (self._exclude_methods and method.upper() in self._exclude_methods)
         ):
             await self.app(scope, receive, send)
             return
@@ -617,6 +710,135 @@ class ASGIAccessLogMiddleware:
             raw_headers, self._log_all_resp_headers, self._resp_header_whitelist
         )
 
+    def _emit_request_event(
+        self,
+        *,
+        method: str,
+        path: str,
+        query_bytes: bytes,
+        scope: Scope,
+        client_ip: str,
+        client_port: int,
+        trace_id: str,
+        raw_headers: list[tuple[bytes, bytes]],
+        req_body_buf: Optional[BoundedBodyBuffer],
+        trace_ctx: Optional[TraceContext] = None,
+        wants_semantic: bool = False,
+        req_content_type: bytes = b"",
+        req_content_encoding: Optional[str] = None,
+    ) -> None:
+        if not should_emit_audit(
+            sample_rate=self.sample_rate,
+            always_log_errors=False,
+            always_log_slow=False,
+            respect_trace_sampled=self.respect_trace_sampled,
+            trace_id=trace_id,
+            trace_ctx=trace_ctx,
+            is_error=False,
+            is_slow=False,
+        ):
+            return
+
+        req_bytes_peek: Optional[bytes] = None
+        req_omitted = False
+        if req_body_buf is not None:
+            req_bytes_peek, req_omitted = req_body_buf.finish()
+            if req_bytes_peek is not None:
+                req_bytes_peek = normalize_payload_charset(req_bytes_peek, req_content_type)
+
+        sem_fields: dict[str, Any] = {}
+        sem_tags: list[str] = []
+        if wants_semantic:
+            _sem_level, sem_tags = apply_semantic_audit(
+                sem_fields,
+                req_body=req_bytes_peek,
+                resp_body=None,
+                audit_graphql=self.audit_graphql,
+                audit_jsonrpc=self.audit_jsonrpc,
+                redact_keys=self._redact_keys_list,
+                redact_mask=self.redact_mask,
+                redactor=self._redactor,
+            )
+
+        route_obj = scope.get("route")
+        route_path = getattr(route_obj, "path", None)
+        raw_query_str = query_bytes.decode("latin-1") if query_bytes else ""
+        query_str = (
+            redact_query_fast(raw_query_str, self._redact_keys_list, self.redact_mask, self._redactor)
+            if raw_query_str
+            else ""
+        )
+        full_target = f"{path}?{query_str}" if query_str else path
+        sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
+        summary = f"--> {method} {full_target} client={client_ip}{sem_suffix}"
+
+        fields: dict[str, Any] = {
+            "direction": "inbound",
+            "phase": "request",
+            "method": method,
+            "path": path,
+            "client_ip": client_ip,
+            "client_port": client_port,
+        }
+        if query_str:
+            fields["query"] = query_str
+        if isinstance(route_path, str) and route_path:
+            fields["route"] = route_path
+        if sem_fields:
+            fields.update(sem_fields)
+        attach_trace_fields(fields, trace_id, trace_ctx)
+
+        raw_payload: Optional[bytes] = None
+        if self.log_request_body:
+            if req_content_encoding is not None and method not in BODYLESS_METHODS:
+                fields["request_body_omitted"] = f"content-encoding: {req_content_encoding}"
+                summary = f"{summary} request_body=<omitted: {req_content_encoding}>"
+            elif req_body_buf is not None:
+                if req_omitted:
+                    fields["request_body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+                    summary = f"{summary} request_body=<omitted: exceeds {self.max_body_bytes}B>"
+                else:
+                    raw_payload = req_bytes_peek
+
+        client = self._explicit_client or fast_logd.get_client()
+        if client is not None:
+            if self._redactor is not None:
+                client.emit_event(
+                    20,
+                    "INFO",
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=self._select_headers(raw_headers),
+                    raw_pairs_key="request_headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="request_body",
+                    max_payload_bytes=self.max_body_bytes,
+                    redactor=self._redactor,
+                )
+            else:
+                client.emit_event(
+                    20,
+                    "INFO",
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=self._select_headers(raw_headers),
+                    raw_pairs_key="request_headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="request_body",
+                    max_payload_bytes=self.max_body_bytes,
+                    redact_keys=self._redact_keys_list,
+                    redact_mask=self.redact_mask,
+                )
+            return
+
+        logging.getLogger(self.logger_name).log(20, "%s", summary)
+
     def _emit_access_event(
         self,
         *,
@@ -702,10 +924,12 @@ class ASGIAccessLogMiddleware:
             if raw_query_str
             else ""
         )
+        is_split = self.split_request_response
         full_target = f"{path}?{query_str}" if query_str else path
         slow_suffix = " [SLOW]" if is_slow else ""
         sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
-        summary = f"{method} {full_target} {status_code} {duration_ms:.2f}ms client={client_ip}{slow_suffix}{sem_suffix}"
+        prefix = "<-- " if is_split else ""
+        summary = f"{prefix}{method} {full_target} {status_code} {duration_ms:.2f}ms client={client_ip}{slow_suffix}{sem_suffix}"
 
         fields: dict[str, Any] = {
             "direction": "inbound",
@@ -716,6 +940,8 @@ class ASGIAccessLogMiddleware:
             "client_ip": client_ip,
             "client_port": client_port,
         }
+        if is_split:
+            fields["phase"] = "response"
         if query_str:
             fields["query"] = query_str
         if isinstance(route_path, str) and route_path:
@@ -729,7 +955,7 @@ class ASGIAccessLogMiddleware:
         attach_trace_fields(fields, trace_id, trace_ctx)
 
         raw_payload: Optional[bytes] = None
-        if self.log_request_body:
+        if not is_split and self.log_request_body:
             if req_content_encoding is not None and method not in BODYLESS_METHODS:
                 fields["request_body_omitted"] = f"content-encoding: {req_content_encoding}"
                 summary = f"{summary} request_body=<omitted: {req_content_encoding}>"
@@ -760,10 +986,14 @@ class ASGIAccessLogMiddleware:
                 elif resp_bytes_peek:
                     extra_payloads = {"response_body": resp_bytes_peek}
                     if self.max_response_body_bytes != self.max_body_bytes:
-                        max_bytes_map = {
-                            "request_body": self.max_body_bytes,
-                            "response_body": self.max_response_body_bytes,
-                        }
+                        max_bytes_map = (
+                            {"response_body": self.max_response_body_bytes}
+                            if is_split
+                            else {
+                                "request_body": self.max_body_bytes,
+                                "response_body": self.max_response_body_bytes,
+                            }
+                        )
 
         if multipart_tap is not None:
             mp_bytes, mp_tag = multipart_tap.finish_json_bytes()
@@ -781,6 +1011,7 @@ class ASGIAccessLogMiddleware:
 
         client = self._explicit_client or fast_logd.get_client()
         if client is not None:
+            req_pairs = None if is_split else self._select_headers(raw_headers)
             if self._redactor is not None:
                 client.emit_event(
                     levelno,
@@ -790,7 +1021,7 @@ class ASGIAccessLogMiddleware:
                     trace_id=trace_id,
                     fields=fields,
                     include_fields_in_text=False,
-                    raw_pairs=self._select_headers(raw_headers),
+                    raw_pairs=req_pairs,
                     raw_pairs_key="request_headers",
                     raw_payload=raw_payload,
                     raw_payload_key="request_body",
@@ -810,7 +1041,7 @@ class ASGIAccessLogMiddleware:
                     trace_id=trace_id,
                     fields=fields,
                     include_fields_in_text=False,
-                    raw_pairs=self._select_headers(raw_headers),
+                    raw_pairs=req_pairs,
                     raw_pairs_key="request_headers",
                     raw_payload=raw_payload,
                     raw_payload_key="request_body",

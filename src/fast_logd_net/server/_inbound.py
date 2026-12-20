@@ -111,6 +111,7 @@ class InboundAuditConfig:
         log_response_headers: Union[bool, Iterable[str]] = False,
         log_request_body: bool = False,
         log_response_body: bool = False,
+        split_request_response: bool = True,
         log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
         max_body_bytes: int = 4096,
         max_response_body_bytes: Optional[int] = None,
@@ -121,6 +122,7 @@ class InboundAuditConfig:
         warn_on_4xx: bool = True,
         exclude_paths: Iterable[str] = (),
         exclude_prefixes: Iterable[str] = (),
+        exclude_methods: Iterable[str] = (),
         trust_proxy_headers: bool = False,
         clean_traceback: bool = True,
         w3c_trace_context: bool = True,
@@ -161,6 +163,7 @@ class InboundAuditConfig:
         )
         self.log_request_body = log_request_body
         self.log_response_body = log_response_body
+        self.split_request_response = split_request_response
         self.body_content_types_bytes: tuple[bytes, ...] = tuple(
             ct.strip().lower().encode("latin-1") for ct in log_body_content_types if ct and ct.strip()
         )
@@ -180,6 +183,9 @@ class InboundAuditConfig:
         self.warn_on_4xx = warn_on_4xx
         self.exclude_paths: frozenset[str] = frozenset(exclude_paths)
         self.exclude_prefixes: tuple[str, ...] = tuple(exclude_prefixes)
+        self.exclude_methods: frozenset[str] = frozenset(
+            m.strip().upper() for m in exclude_methods if m and m.strip()
+        )
         self.trust_proxy_headers = trust_proxy_headers
         self.clean_traceback = clean_traceback
         self.w3c_trace_context = w3c_trace_context
@@ -202,9 +208,15 @@ class InboundAuditConfig:
     def wants_response_headers(self) -> bool:
         return self.log_all_resp_headers or bool(self.resp_header_whitelist)
 
-    def is_excluded(self, path: str) -> bool:
-        return path in self.exclude_paths or bool(
-            self.exclude_prefixes and path.startswith(self.exclude_prefixes)
+    def is_excluded(self, path: str, method: Optional[str] = None) -> bool:
+        return (
+            path in self.exclude_paths
+            or bool(self.exclude_prefixes and path.startswith(self.exclude_prefixes))
+            or bool(
+                self.exclude_methods
+                and method
+                and method.upper() in self.exclude_methods
+            )
         )
 
     def should_tap_content_type(self, content_type_raw: Union[bytes, str]) -> bool:
@@ -303,6 +315,137 @@ class InboundAuditConfig:
             except ValueError:
                 pass
 
+    def emit_request(
+        self,
+        *,
+        method: str,
+        path: str,
+        query_str_raw: str = "",
+        route_path: Optional[str] = None,
+        client_ip: str = "unknown",
+        client_port: int = 0,
+        trace_id: str,
+        raw_headers: Optional[Sequence[tuple[bytes, bytes]]] = None,
+        req_body_buf: Optional[BoundedBodyBuffer] = None,
+        req_body: Optional[bytes] = None,
+        req_body_omitted: Optional[str] = None,
+        trace_ctx: Optional[TraceContext] = None,
+    ) -> None:
+        """Emit the request-phase (`-->`) event when `split_request_response=True`."""
+        if not should_emit_audit(
+            sample_rate=self.sample_rate,
+            always_log_errors=False,
+            always_log_slow=False,
+            respect_trace_sampled=self.respect_trace_sampled,
+            trace_id=trace_id,
+            trace_ctx=trace_ctx,
+            is_error=False,
+            is_slow=False,
+        ):
+            return
+
+        raw_payload: Optional[bytes] = req_body
+        req_buf_omitted = False
+        if not req_body_omitted and req_body_buf is not None:
+            raw_payload, req_buf_omitted = req_body_buf.finish()
+
+        sem_fields: dict[str, Any] = {}
+        sem_tags: list[str] = []
+        if (self.audit_graphql or self.audit_jsonrpc) and (
+            not self._semantic_paths or path in self._semantic_paths
+        ):
+            _sem_level, sem_tags = apply_semantic_audit(
+                sem_fields,
+                req_body=raw_payload,
+                resp_body=None,
+                audit_graphql=self.audit_graphql,
+                audit_jsonrpc=self.audit_jsonrpc,
+                redact_keys=self.redact_keys_list,
+                redact_mask=self.redact_mask,
+                redactor=self.redactor,
+            )
+
+        query_str = (
+            redact_query_fast(query_str_raw, self.redact_keys_list, self.redact_mask, self.redactor)
+            if query_str_raw
+            else ""
+        )
+        full_target = f"{path}?{query_str}" if query_str else path
+        sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
+        summary = f"--> {method} {full_target} client={client_ip}{sem_suffix}"
+
+        fields: dict[str, Any] = {
+            "direction": "inbound",
+            "phase": "request",
+            "method": method,
+            "path": path,
+            "client_ip": client_ip,
+            "client_port": client_port,
+        }
+        if query_str:
+            fields["query"] = query_str
+        if isinstance(route_path, str) and route_path:
+            fields["route"] = route_path
+        if sem_fields:
+            fields.update(sem_fields)
+        attach_trace_fields(fields, trace_id, trace_ctx)
+
+        if not self.log_request_body:
+            raw_payload = None
+        elif req_body_omitted:
+            fields["request_body_omitted"] = req_body_omitted
+            summary = f"{summary} request_body=<omitted: {req_body_omitted}>"
+            raw_payload = None
+        elif req_buf_omitted:
+            fields["request_body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+            summary = f"{summary} request_body=<omitted: exceeds {self.max_body_bytes}B>"
+            raw_payload = None
+
+        selected_req_headers = (
+            select_raw_headers(raw_headers, self.log_all_headers, self.header_whitelist)
+            if raw_headers
+            else None
+        )
+
+        client = self.explicit_client or fast_logd.get_client()
+        if client is not None:
+            if self.redactor is not None:
+                client.emit_event(
+                    20,
+                    "INFO",
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=selected_req_headers,
+                    raw_pairs_key="request_headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="request_body",
+                    max_payload_bytes=self.max_body_bytes,
+                    redactor=self.redactor,
+                )
+            else:
+                client.emit_event(
+                    20,
+                    "INFO",
+                    self.logger_name,
+                    summary,
+                    trace_id=trace_id,
+                    fields=fields,
+                    include_fields_in_text=False,
+                    raw_pairs=selected_req_headers,
+                    raw_pairs_key="request_headers",
+                    raw_payload=raw_payload,
+                    raw_payload_key="request_body",
+                    max_payload_bytes=self.max_body_bytes,
+                    redact_keys=self.redact_keys_list,
+                    redact_mask=self.redact_mask,
+                )
+            return
+
+        logging.getLogger(self.logger_name).log(20, "%s", summary)
+
     def emit(
         self,
         *,
@@ -327,6 +470,7 @@ class InboundAuditConfig:
         trace_ctx: Optional[TraceContext] = None,
         multipart_tap: Optional[MultipartSummaryTap] = None,
     ) -> None:
+        is_split = self.split_request_response
         duration_ms = round(duration_ms, 3)
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
         raw_payload: Optional[bytes] = req_body
@@ -383,8 +527,9 @@ class InboundAuditConfig:
         full_target = f"{path}?{query_str}" if query_str else path
         slow_suffix = " [SLOW]" if is_slow else ""
         sem_suffix = (" " + " ".join(sem_tags)) if sem_tags else ""
+        prefix = "<-- " if is_split else ""
         summary = (
-            f"{method} {full_target} {status_code} {duration_ms:.2f}ms "
+            f"{prefix}{method} {full_target} {status_code} {duration_ms:.2f}ms "
             f"client={client_ip}{slow_suffix}{sem_suffix}"
         )
 
@@ -397,6 +542,8 @@ class InboundAuditConfig:
             "client_ip": client_ip,
             "client_port": client_port,
         }
+        if is_split:
+            fields["phase"] = "response"
         if query_str:
             fields["query"] = query_str
         if isinstance(route_path, str) and route_path:
@@ -407,7 +554,9 @@ class InboundAuditConfig:
             fields.update(sem_fields)
         attach_trace_fields(fields, trace_id, trace_ctx)
 
-        if req_body_omitted:
+        if is_split:
+            raw_payload = None
+        elif req_body_omitted:
             fields["request_body_omitted"] = req_body_omitted
             summary = f"{summary} request_body=<omitted: {req_body_omitted}>"
         elif req_buf_omitted:
@@ -438,10 +587,14 @@ class InboundAuditConfig:
         if resolved_resp_bytes:
             extra_payloads = {"response_body": resolved_resp_bytes}
             if self.max_response_body_bytes != self.max_body_bytes:
-                max_bytes_map = {
-                    "request_body": self.max_body_bytes,
-                    "response_body": self.max_response_body_bytes,
-                }
+                max_bytes_map = (
+                    {"response_body": self.max_response_body_bytes}
+                    if is_split
+                    else {
+                        "request_body": self.max_body_bytes,
+                        "response_body": self.max_response_body_bytes,
+                    }
+                )
 
         if multipart_tap is not None:
             mp_bytes, mp_tag = multipart_tap.finish_json_bytes()
@@ -459,7 +612,7 @@ class InboundAuditConfig:
 
         selected_req_headers = (
             select_raw_headers(raw_headers, self.log_all_headers, self.header_whitelist)
-            if raw_headers
+            if (not is_split and raw_headers)
             else None
         )
 

@@ -407,9 +407,10 @@ instrument_starlette(
 
 **Human-readable text sink (inbound + business + outbound correlated by `trace_id`)**:
 ```text
+2026-12-19 15:20:01.100 | INFO     | trace=req-101 | pid=8412 | asgi.access - --> POST /checkout client=127.0.0.1 request_body={"item":"book","password":"******"}
 2026-12-19 15:20:01.102 | INFO     | trace=req-101 | pid=8412 | api.checkout:34 - starting checkout
 2026-12-19 15:20:01.115 | INFO     | trace=req-101 | pid=8412 | http.client - httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms request_headers={"authorization":"******","x-request-id":"req-101"} request_body={"order_id":1001,"password":"******"} response_body={"access_token":"******","ok":true}
-2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /checkout 200 14.12ms client=127.0.0.1 request_body={"item":"book","password":"******"} response_body={"payment":{"ok":true}}
+2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - <-- POST /checkout 200 14.12ms client=127.0.0.1 response_body={"payment":{"ok":true}}
 ```
 
 **Structured JSONL sink (`serialize=True`, normalized lowercase header keys for ELK / Loki / Vector)**:
@@ -431,13 +432,14 @@ instrument_starlette(
 | `response_trace_header` | `"x-request-id"` | Response header injected with active trace ID (`None` disables) |
 | `log_request_headers` / `log_response_headers` | `False` | `False`, `True`, or header whitelist iterable |
 | `log_request_body` / `log_response_body` | `False` | Tap request / response bodies via pass-through ASGI hooks |
+| `split_request_response` | `True` | Two-phase real-time logging: emit `-->` (`phase="request"`) once request body is received and `<--` (`phase="response"`) at response end; set `False` for a single combined event |
 | `max_body_bytes` / `max_response_body_bytes` | `4096` | Max bytes buffered/logged per body (safely omitted when redacting) |
 | `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | Off-GIL recursive masking for query strings, headers, and JSON/form bodies |
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | Escalate slow requests / `4xx` responses to `WARNING` |
-| `exclude_paths` / `exclude_prefixes` | `()` | Exact or prefix paths excluded from access logging |
+| `exclude_paths` / `exclude_prefixes` / `exclude_methods` | `()` | Exact paths, path prefixes, or HTTP methods (case-insensitive, e.g. `("OPTIONS",)`) excluded from access logging |
 | `trust_proxy_headers` / `clean_traceback` | `False` / `True` | Extract client IP from `X-Forwarded-For`; collapse ASGI frames on `500` |
 | `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | Parse/propagate W3C `traceparent`/`tracestate` (child spans outbound, echo inbound); optionally mint a root trace when missing |
-| `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | Deterministic BLAKE2b trace-ID sampling in `[0.0, 1.0]` while keeping errors and slow requests |
+| `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | Deterministic BLAKE2b trace-ID sampling in `[0.0, 1.0]` while keeping errors and slow requests (in `split_request_response=True`, head-samples `-->` and tail-keeps `<--` on error/slow) |
 | `respect_trace_sampled` | `False` | Honor upstream W3C `traceparent` unsampled flag (`00`) for normal requests |
 | `log_sse` / `log_websocket` | `True` / `False` | Zero-buffer SSE event/byte/TTFB counting (ASGI); opt-in WebSocket lifecycle auditing (`ws_rx_count`, `ws_tx_count`, `ws_close_code`) |
 | `audit_graphql` / `audit_jsonrpc` / `semantic_paths` | `False` / `False` / `()` | Zero-dep GraphQL (`operationName`, `errors[]`) and JSON-RPC 2.0 / MCP (`rpc_method`, `mcp_tool_name`, `resources/read` redaction, `isError`) semantic auditing |

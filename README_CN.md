@@ -407,9 +407,10 @@ instrument_starlette(
 
 **可读文本日志（入站 + 业务 + 出站共享同一 `trace_id`，敏感头/Query/请求体/响应体全自动脱敏）**：
 ```text
+2026-12-19 15:20:01.100 | INFO     | trace=req-101 | pid=8412 | asgi.access - --> POST /checkout client=127.0.0.1 request_body={"item":"book","password":"******"}
 2026-12-19 15:20:01.102 | INFO     | trace=req-101 | pid=8412 | api.checkout:34 - starting checkout
 2026-12-19 15:20:01.115 | INFO     | trace=req-101 | pid=8412 | http.client - httpx POST https://pay.internal/v1/charge?api_key=****** 200 12.40ms request_headers={"authorization":"******","x-request-id":"req-101"} request_body={"order_id":1001,"password":"******"} response_body={"access_token":"******","ok":true}
-2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - POST /checkout 200 14.12ms client=127.0.0.1 request_body={"item":"book","password":"******"} response_body={"payment":{"ok":true}}
+2026-12-19 15:20:01.116 | INFO     | trace=req-101 | pid=8412 | asgi.access - <-- POST /checkout 200 14.12ms client=127.0.0.1 response_body={"payment":{"ok":true}}
 ```
 
 **结构化 JSONL 日志（`serialize=True`，所有 Header 键名统一小写，适合 ELK / Loki / Vector）**：
@@ -431,13 +432,14 @@ instrument_starlette(
 | `response_trace_header` | `"x-request-id"` | 回写响应头的链路 ID 字段名（`None` 关闭） |
 | `log_request_headers` / `log_response_headers` | `False` | `False`、`True`（全部）或白名单如 `("authorization", "content-type")` |
 | `log_request_body` / `log_response_body` | `False` | 是否通过透传 tap 采集请求体 / 响应体（仅匹配 `log_body_content_types`） |
+| `split_request_response` | `True` | 两阶段实时拆分打印：请求体收齐即发 `-->`（`phase="request"`），响应结束发 `<--`（`phase="response"`）；设为 `False` 合并为单条宽事件 |
 | `max_body_bytes` / `max_response_body_bytes` | `4096` | 请求体 / 响应体字节上限（开启脱敏时超限自动安全省略） |
 | `redact_sensitive` / `redact_keys` / `redact_mask` | `True` / `DEFAULT_REDACT_KEYS` / `"******"` | Rust 后台脱 GIL 递归脱敏（含 Query、Headers、JSON/表单） |
 | `slow_request_ms` / `warn_on_4xx` | `None` / `True` | 慢请求升 `WARNING`（标记 `slow=true`）；`4xx` 记 `WARNING` |
-| `exclude_paths` / `exclude_prefixes` | `()` | 精确或前缀忽略探针/静态路径 |
+| `exclude_paths` / `exclude_prefixes` / `exclude_methods` | `()` | 精确路径、路径前缀或 HTTP 方法（大小写不敏感，如 `("OPTIONS",)`）过滤 |
 | `trust_proxy_headers` / `clean_traceback` | `False` / `True` | 信任 `X-Forwarded-For`/`X-Real-IP`；500 折叠框架堆栈 |
 | `w3c_trace_context` / `generate_w3c_trace` | `True` / `False` | 解析与透传 W3C `traceparent`/`tracestate`（出站自动生成子 `span_id`，入站自动回写）；可选在缺失时生成根链路 |
-| `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | 基于 BLAKE2b 的确定性 `trace_id` 采样 `[0.0, 1.0]`，默认全量保留异常与慢请求 |
+| `sample_rate` / `always_log_errors` / `always_log_slow` | `1.0` / `True` / `True` | 基于 BLAKE2b 的确定性 `trace_id` 采样 `[0.0, 1.0]`，默认全量保留异常与慢请求（`split_request_response=True` 时 `-->` 按头部采样，`<--` 保留异常/慢请求尾部采样） |
 | `respect_trace_sampled` | `False` | 是否对正常请求尊重上游 `traceparent` 未采样标记（`00`） |
 | `log_sse` / `log_websocket` | `True` / `False` | 零缓冲 SSE 事件/字节/TTFB 计数（ASGI）；按需开启 WebSocket 生命周期审计（收发计数、字节数、关闭码） |
 | `audit_graphql` / `audit_jsonrpc` / `semantic_paths` | `False` / `False` / `()` | 零依赖 GraphQL（`operationName`、`errors[]`）与 JSON-RPC 2.0 / MCP（`rpc_method`、`mcp_tool_name`、`resources/read` 脱敏、`isError`）语义审计 |

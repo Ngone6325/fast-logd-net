@@ -56,6 +56,7 @@ def instrument_sanic(
     log_response_headers: Union[bool, Iterable[str]] = False,
     log_request_body: bool = False,
     log_response_body: bool = False,
+    split_request_response: bool = True,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
     max_response_body_bytes: Optional[int] = None,
@@ -66,6 +67,7 @@ def instrument_sanic(
     warn_on_4xx: bool = True,
     exclude_paths: Iterable[str] = ("/health", "/metrics"),
     exclude_prefixes: Iterable[str] = (),
+    exclude_methods: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
     w3c_trace_context: bool = True,
@@ -112,6 +114,7 @@ def instrument_sanic(
         log_response_headers=log_response_headers,
         log_request_body=log_request_body,
         log_response_body=log_response_body,
+        split_request_response=split_request_response,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,
         max_response_body_bytes=max_response_body_bytes,
@@ -122,6 +125,7 @@ def instrument_sanic(
         warn_on_4xx=warn_on_4xx,
         exclude_paths=exclude_paths,
         exclude_prefixes=exclude_prefixes,
+        exclude_methods=exclude_methods,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
         w3c_trace_context=w3c_trace_context,
@@ -137,7 +141,8 @@ def instrument_sanic(
 
     async def _on_request(request: Any) -> None:
         path = str(request.path or "")
-        if cfg.is_excluded(path):
+        method = str(request.method or "GET").upper()
+        if cfg.is_excluded(path, method):
             request.ctx._fast_logd_excluded = True
             return
 
@@ -155,7 +160,6 @@ def instrument_sanic(
         )
         tokens = cfg.bind_trace(trace_id, trace_ctx)
 
-        method = str(request.method or "GET").upper()
         req_body: Optional[bytes] = None
         req_body_omitted: Optional[str] = None
         if cfg.log_request_body and method not in BODYLESS_METHODS and cfg.should_tap_content_type(content_type_raw):
@@ -178,6 +182,21 @@ def instrument_sanic(
         request.ctx._fast_logd_raw_headers = raw_headers
         request.ctx._fast_logd_req_body = req_body
         request.ctx._fast_logd_req_body_omitted = req_body_omitted
+        request.ctx._fast_logd_req_emitted = False
+        if cfg.split_request_response:
+            request.ctx._fast_logd_req_emitted = True
+            cfg.emit_request(
+                method=method,
+                path=path,
+                query_str_raw=str(getattr(request, "query_string", "") or ""),
+                client_ip=client_ip,
+                client_port=client_port,
+                trace_id=trace_id,
+                raw_headers=raw_headers if cfg.wants_headers else None,
+                req_body=req_body,
+                req_body_omitted=req_body_omitted,
+                trace_ctx=trace_ctx,
+            )
 
     async def _on_response(request: Any, response: Any) -> None:
         if getattr(request.ctx, "_fast_logd_excluded", False):
@@ -245,6 +264,20 @@ def instrument_sanic(
             route_obj = getattr(request, "route", None)
             route_path = getattr(route_obj, "path", None)
             duration_ms = (time.perf_counter() - start) * 1000.0
+            if cfg.split_request_response and not getattr(request.ctx, "_fast_logd_req_emitted", False):
+                request.ctx._fast_logd_req_emitted = True
+                cfg.emit_request(
+                    method=str(request.method or "GET").upper(),
+                    path=str(request.path or ""),
+                    query_str_raw=str(getattr(request, "query_string", "") or ""),
+                    client_ip=client_ip,
+                    client_port=client_port,
+                    trace_id=trace_id,
+                    raw_headers=raw_headers if cfg.wants_headers else None,
+                    req_body=getattr(request.ctx, "_fast_logd_req_body", None),
+                    req_body_omitted=getattr(request.ctx, "_fast_logd_req_body_omitted", None),
+                    trace_ctx=trace_ctx,
+                )
             cfg.emit(
                 method=str(request.method or "GET").upper(),
                 path=str(request.path or ""),

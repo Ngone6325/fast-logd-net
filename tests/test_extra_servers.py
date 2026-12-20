@@ -163,25 +163,31 @@ def test_raw_wsgi_middleware_streaming_redaction_and_errors(daemon: DaemonHandle
     rows = _read_jsonl(log_file)
     paths = [r["path"] for r in rows]
     assert "/health" not in paths
-    assert len(rows) == 4
+    req_rows = [r for r in rows if r["phase"] == "request"]
+    resp_rows = [r for r in rows if r["phase"] == "response"]
+    assert len(req_rows) == 4
+    assert len(resp_rows) == 4
 
-    order_row = next(r for r in rows if r["path"] == "/orders/42")
+    order_req = next(r for r in req_rows if r["path"] == "/orders/42")
+    order_row = next(r for r in resp_rows if r["path"] == "/orders/42")
     assert order_row["trace_id"] == "wsgi-tid-1"
     assert order_row["route"] == "/orders/<id>"
     assert order_row["query"] == "api_key=******&page=1"
-    assert order_row["request_headers"]["authorization"] == "******"
-    assert order_row["request_body"]["password"] == "******"
+    assert order_req["request_headers"]["authorization"] == "******"
+    assert order_req["request_body"]["password"] == "******"
+    assert "request_headers" not in order_row
+    assert "request_body" not in order_row
     assert order_row["response_body"]["access_token"] == "******"
 
-    big_row = next(r for r in rows if r["path"] == "/big")
+    big_row = next(r for r in req_rows if r["path"] == "/big")
     assert "request_body_omitted" in big_row
     assert "no-leak" not in json.dumps(big_row)
 
-    miss_row = next(r for r in rows if r["path"] == "/missing")
+    miss_row = next(r for r in resp_rows if r["path"] == "/missing")
     assert miss_row["level"] == "WARNING"
     assert miss_row["status"] == 404
 
-    boom_row = next(r for r in rows if r["path"] == "/boom")
+    boom_row = next(r for r in resp_rows if r["path"] == "/boom")
     assert boom_row["level"] == "ERROR"
     assert boom_row["status"] == 500
     assert "wsgi boom" in boom_row["exc"]
@@ -241,19 +247,20 @@ def test_flask_instrumentation(daemon: DaemonHandle) -> None:
     rows = [r for r in _read_jsonl(log_file) if r.get("direction") == "inbound"]
     assert all(r["path"] != "/health" for r in rows)
 
-    u_row = next(r for r in rows if r["path"] == "/users/99")
+    u_req = next(r for r in rows if r["path"] == "/users/99" and r["phase"] == "request")
+    u_row = next(r for r in rows if r["path"] == "/users/99" and r["phase"] == "response")
     assert u_row["route"] == "/users/<user_id>"
     assert u_row["trace_id"] == "flask-t1"
     assert u_row["query"] == "token=******"
-    assert u_row["request_headers"]["authorization"] == "******"
-    assert u_row["request_body"]["password"] == "******"
+    assert u_req["request_headers"]["authorization"] == "******"
+    assert u_req["request_body"]["password"] == "******"
     assert u_row["response_body"]["token"] == "******"
 
-    not_found = next(r for r in rows if r["path"] == "/not-exist")
+    not_found = next(r for r in rows if r["path"] == "/not-exist" and r["phase"] == "response")
     assert not_found["level"] == "WARNING"
     assert not_found["status"] == 404
 
-    fail_row = next(r for r in rows if r["path"] == "/fail")
+    fail_row = next(r for r in rows if r["path"] == "/fail" and r["phase"] == "response")
     assert fail_row["level"] == "ERROR"
     assert fail_row["status"] == 500
 
@@ -344,27 +351,28 @@ def test_aiohttp_web_instrumentation(daemon: DaemonHandle) -> None:
     rows = [r for r in _read_jsonl(log_file) if r.get("direction") == "inbound"]
     assert all(r["path"] != "/health" for r in rows)
 
-    item_row = next(r for r in rows if r["path"] == "/items/7")
+    item_req = next(r for r in rows if r["path"] == "/items/7" and r["phase"] == "request")
+    item_row = next(r for r in rows if r["path"] == "/items/7" and r["phase"] == "response")
     assert item_row["route"] == "/items/{item_id}"
     assert item_row["trace_id"] == "aio-web-t1"
     assert item_row["query"] == "api_key=******"
-    assert item_row["request_headers"]["authorization"] == "******"
-    assert item_row["request_body"]["password"] == "******"
+    assert item_req["request_headers"]["authorization"] == "******"
+    assert item_req["request_body"]["password"] == "******"
     assert item_row["response_body"]["access_token"] == "******"
 
-    big_row = next(r for r in rows if r["path"] == "/items/8")
+    big_row = next(r for r in rows if r["path"] == "/items/8" and r["phase"] == "request")
     assert "request_body_omitted" in big_row
     assert "omit-me" not in json.dumps(big_row)
 
-    miss_row = next(r for r in rows if r["path"] == "/missing")
+    miss_row = next(r for r in rows if r["path"] == "/missing" and r["phase"] == "response")
     assert miss_row["level"] == "WARNING"
     assert miss_row["status"] == 404
 
-    stream_row = next(r for r in rows if r["path"] == "/stream")
+    stream_row = next(r for r in rows if r["path"] == "/stream" and r["phase"] == "response")
     assert stream_row["status"] == 200
     assert "response_body" not in stream_row
 
-    boom_row = next(r for r in rows if r["path"] == "/boom")
+    boom_row = next(r for r in rows if r["path"] == "/boom" and r["phase"] == "response")
     assert boom_row["level"] == "ERROR"
     assert boom_row["status"] == 500
     assert "aiohttp boom" in boom_row["exc"]
@@ -485,19 +493,20 @@ def test_tornado_server_instrumentation_and_mixin(daemon: DaemonHandle) -> None:
     rows = [r for r in _read_jsonl(log_file) if r.get("direction") == "inbound"]
     assert all(r["path"] != "/health" for r in rows)
 
-    ord_row = next(r for r in rows if r["path"] == "/orders")
+    ord_req = next(r for r in rows if r["path"] == "/orders" and r["phase"] == "request")
+    ord_row = next(r for r in rows if r["path"] == "/orders" and r["phase"] == "response")
     assert ord_row["trace_id"] == "torn-t1"
     assert ord_row["query"] == "api_key=******"
-    assert ord_row["request_headers"]["authorization"] == "******"
-    assert ord_row["request_body"]["password"] == "******"
+    assert ord_req["request_headers"]["authorization"] == "******"
+    assert ord_req["request_body"]["password"] == "******"
     assert ord_row["response_body"]["token"] == "******"
 
-    boom_row = next(r for r in rows if r["path"] == "/boom")
+    boom_row = next(r for r in rows if r["path"] == "/boom" and r["phase"] == "response")
     assert boom_row["level"] == "ERROR"
     assert boom_row["status"] == 500
     assert "tornado boom" in boom_row["exc"]
 
-    mix_row = next(r for r in rows if r["path"] == "/mixin")
+    mix_row = next(r for r in rows if r["path"] == "/mixin" and r["phase"] == "response")
     assert mix_row["logger"] == "tornado.mixin"
     assert mix_row["response_body"]["password"] == "******"
 
@@ -588,18 +597,19 @@ def test_sanic_instrumentation(daemon: DaemonHandle) -> None:
     rows = [r for r in _read_jsonl(log_file) if r.get("direction") == "inbound"]
     assert all(r["path"] != "/health" for r in rows)
 
-    u_row = next(r for r in rows if r["path"] == "/users/55")
+    u_req = next(r for r in rows if r["path"] == "/users/55" and r["phase"] == "request")
+    u_row = next(r for r in rows if r["path"] == "/users/55" and r["phase"] == "response")
     assert u_row["trace_id"] == "sanic-t1"
     assert u_row["query"] == "api_key=******"
-    assert u_row["request_headers"]["authorization"] == "******"
-    assert u_row["request_body"]["password"] == "******"
+    assert u_req["request_headers"]["authorization"] == "******"
+    assert u_req["request_body"]["password"] == "******"
     assert u_row["response_body"]["token"] == "******"
     assert "user_id" in u_row["route"]
 
-    miss_row = next(r for r in rows if r["path"] == "/nope")
+    miss_row = next(r for r in rows if r["path"] == "/nope" and r["phase"] == "response")
     assert miss_row["level"] == "WARNING"
     assert miss_row["status"] == 404
 
-    stream_row = next(r for r in rows if r["path"] == "/stream")
+    stream_row = next(r for r in rows if r["path"] == "/stream" and r["phase"] == "response")
     assert stream_row["status"] == 200
     assert "response_body" not in stream_row

@@ -46,6 +46,30 @@ def _noop_log_function(_handler: Any) -> None:
     return None
 
 
+def _capture_tornado_request_body(
+    request: Any,
+    raw_headers: list[tuple[bytes, bytes]],
+    method: str,
+    cfg: InboundAuditConfig,
+) -> tuple[Optional[bytes], Optional[str]]:
+    if not cfg.log_request_body or method in BODYLESS_METHODS:
+        return (None, None)
+    req_ct = ""
+    for k, v in raw_headers:
+        if k.lower() == b"content-type":
+            req_ct = v.decode("latin-1", errors="replace")
+            break
+    if not cfg.should_tap_content_type(req_ct):
+        return (None, None)
+    raw_req_body = getattr(request, "body", b"")
+    payload, omitted = capture_bytes_payload(
+        raw_req_body, cfg.max_body_bytes, cfg.redact_sensitive
+    )
+    if omitted:
+        return (None, f"exceeds max_body_bytes ({cfg.max_body_bytes})")
+    return (payload, None)
+
+
 def _begin_handler_state(handler: Any, cfg: InboundAuditConfig) -> dict[str, Any]:
     existing = getattr(handler, _STATE_ATTR, None)
     if isinstance(existing, dict):
@@ -53,14 +77,16 @@ def _begin_handler_state(handler: Any, cfg: InboundAuditConfig) -> dict[str, Any
 
     request = handler.request
     path = str(getattr(request, "path", "") or "")
-    excluded = cfg.is_excluded(path)
+    method = str(getattr(request, "method", "GET") or "GET").upper()
+    excluded = cfg.is_excluded(path, method)
     state: dict[str, Any] = {
         "cfg": cfg,
         "excluded": excluded,
         "emitted": False,
+        "req_emitted": False,
         "start": time.perf_counter(),
         "path": path,
-        "method": str(getattr(request, "method", "GET") or "GET").upper(),
+        "method": method,
         "query": str(getattr(request, "query", "") or ""),
         "raw_headers": None,
         "trace_id": "",
@@ -105,6 +131,21 @@ def _begin_handler_state(handler: Any, cfg: InboundAuditConfig) -> dict[str, Any
                 handler.set_header("traceparent", trace_ctx.to_traceparent())
             except Exception:
                 pass
+    if cfg.split_request_response:
+        req_body, req_body_omitted = _capture_tornado_request_body(request, raw_headers, method, cfg)
+        state["req_emitted"] = True
+        cfg.emit_request(
+            method=method,
+            path=state["path"],
+            query_str_raw=state["query"],
+            client_ip=client_ip,
+            client_port=0,
+            trace_id=trace_id,
+            raw_headers=raw_headers if cfg.wants_headers else None,
+            req_body=req_body,
+            req_body_omitted=req_body_omitted,
+            trace_ctx=trace_ctx,
+        )
     return state
 
 
@@ -160,21 +201,27 @@ def _emit_handler_state(handler: Any, cfg: InboundAuditConfig) -> None:
 
         req_body: Optional[bytes] = None
         req_body_omitted: Optional[str] = None
-        if cfg.log_request_body and method not in BODYLESS_METHODS:
-            req_ct = ""
-            for k, v in raw_headers:
-                if k.lower() == b"content-type":
-                    req_ct = v.decode("latin-1", errors="replace")
-                    break
-            if cfg.should_tap_content_type(req_ct):
-                raw_req_body = getattr(request, "body", b"")
-                payload, omitted = capture_bytes_payload(
-                    raw_req_body, cfg.max_body_bytes, cfg.redact_sensitive
-                )
-                if omitted:
-                    req_body_omitted = f"exceeds max_body_bytes ({cfg.max_body_bytes})"
-                else:
-                    req_body = payload
+        if not cfg.split_request_response:
+            req_body, req_body_omitted = _capture_tornado_request_body(
+                request, raw_headers, method, cfg
+            )
+        elif not state.get("req_emitted"):
+            req_body, req_body_omitted = _capture_tornado_request_body(
+                request, raw_headers, method, cfg
+            )
+            state["req_emitted"] = True
+            cfg.emit_request(
+                method=method,
+                path=state["path"],
+                query_str_raw=state["query"],
+                client_ip=state["client_ip"],
+                client_port=0,
+                trace_id=state["trace_id"],
+                raw_headers=raw_headers if cfg.wants_headers else None,
+                req_body=req_body,
+                req_body_omitted=req_body_omitted,
+                trace_ctx=state.get("trace_ctx"),
+            )
 
         resp_headers_obj = getattr(handler, "_headers", None)
         resp_raw_headers = (
@@ -335,6 +382,7 @@ def instrument_tornado(
     log_response_headers: Union[bool, Iterable[str]] = False,
     log_request_body: bool = False,
     log_response_body: bool = False,
+    split_request_response: bool = True,
     log_body_content_types: Sequence[str] = DEFAULT_BODY_CONTENT_TYPES,
     max_body_bytes: int = 4096,
     max_response_body_bytes: Optional[int] = None,
@@ -345,6 +393,7 @@ def instrument_tornado(
     warn_on_4xx: bool = True,
     exclude_paths: Iterable[str] = ("/health", "/metrics"),
     exclude_prefixes: Iterable[str] = (),
+    exclude_methods: Iterable[str] = (),
     trust_proxy_headers: bool = False,
     clean_traceback: bool = True,
     w3c_trace_context: bool = True,
@@ -392,6 +441,7 @@ def instrument_tornado(
         log_response_headers=log_response_headers,
         log_request_body=log_request_body,
         log_response_body=log_response_body,
+        split_request_response=split_request_response,
         log_body_content_types=log_body_content_types,
         max_body_bytes=max_body_bytes,
         max_response_body_bytes=max_response_body_bytes,
@@ -402,6 +452,7 @@ def instrument_tornado(
         warn_on_4xx=warn_on_4xx,
         exclude_paths=exclude_paths,
         exclude_prefixes=exclude_prefixes,
+        exclude_methods=exclude_methods,
         trust_proxy_headers=trust_proxy_headers,
         clean_traceback=clean_traceback,
         w3c_trace_context=w3c_trace_context,

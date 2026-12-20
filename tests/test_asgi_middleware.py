@@ -77,13 +77,17 @@ def test_fastapi_access_log_trace_propagation_and_route_template(daemon: DaemonH
 
     rows = [json.loads(line) for line in json_log.read_text(encoding="utf-8").splitlines()]
     access_rows = [r for r in rows if r["logger"] == "asgi.access"]
-    assert len(access_rows) == 2
-    assert access_rows[0]["trace_id"] == "req-custom-1"
-    assert access_rows[0]["path"] == "/orders/1001"
-    assert access_rows[0]["route"] == "/orders/{order_id}"
-    assert access_rows[0]["query"] == "verbose=1"
-    assert access_rows[0]["status"] == 200
-    assert access_rows[1]["trace_id"] == auto_tid
+    req_rows = [r for r in access_rows if r["phase"] == "request"]
+    resp_rows = [r for r in access_rows if r["phase"] == "response"]
+    assert len(req_rows) == 2
+    assert len(resp_rows) == 2
+    assert req_rows[0]["trace_id"] == "req-custom-1"
+    assert resp_rows[0]["trace_id"] == "req-custom-1"
+    assert resp_rows[0]["path"] == "/orders/1001"
+    assert resp_rows[0]["route"] == "/orders/{order_id}"
+    assert resp_rows[0]["query"] == "verbose=1"
+    assert resp_rows[0]["status"] == 200
+    assert resp_rows[1]["trace_id"] == auto_tid
 
 
 def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) -> None:
@@ -139,8 +143,9 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
     assert "should-not-log" not in text
 
     rows = _read_access_rows(json_log)
-    assert len(rows) == 1
-    row = rows[0]
+    assert len(rows) == 2
+    row = next(r for r in rows if r["phase"] == "request")
+    resp_row = next(r for r in rows if r["phase"] == "response")
     assert row["request_headers"]["authorization"] == "******"
     assert row["request_headers"]["x-api-key"] == "******"
     assert row["request_headers"]["user-agent"] == "pytest-client"
@@ -149,6 +154,8 @@ def test_zero_double_read_post_json_and_off_gil_redaction(daemon: DaemonHandle) 
     assert row["request_body"]["password"] == "******"
     assert row["request_body"]["nested"]["client_secret"] == "******"
     assert row["request_body"]["nested"]["region"] == "us-east"
+    assert "request_headers" not in resp_row
+    assert "request_body" not in resp_row
 
 
 def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> None:
@@ -196,10 +203,11 @@ def test_oversize_body_safe_omission_and_truncation(daemon: DaemonHandle) -> Non
     assert "must-never-leak" not in raw_text
 
     rows = _read_access_rows(json_log)
-    assert len(rows) == 2
-    assert "request_body_omitted" in rows[0]
-    assert "request_body" not in rows[0]
-    assert rows[1]["request_body"].endswith("...(truncated)")
+    req_rows = [r for r in rows if r["phase"] == "request"]
+    assert len(req_rows) == 2
+    assert "request_body_omitted" in req_rows[0]
+    assert "request_body" not in req_rows[0]
+    assert req_rows[1]["request_body"].endswith("...(truncated)")
 
 
 def test_streaming_response_and_websocket_passthrough(daemon: DaemonHandle) -> None:
@@ -236,9 +244,9 @@ def test_streaming_response_and_websocket_passthrough(daemon: DaemonHandle) -> N
 
     assert fast_logd.flush(3000)
     rows = _read_access_rows(json_log)
-    assert len(rows) == 1
-    assert rows[0]["path"] == "/sse"
-    assert rows[0]["status"] == 200
+    assert [r["phase"] for r in rows] == ["request", "response"]
+    assert rows[1]["path"] == "/sse"
+    assert rows[1]["status"] == 200
 
 
 def test_exclude_paths_slow_requests_4xx_and_unhandled_500(daemon: DaemonHandle) -> None:
@@ -340,9 +348,11 @@ def test_trust_proxy_headers_and_granian_string_port(daemon: DaemonHandle) -> No
     assert fast_logd.flush(3000)
 
     rows = [json.loads(line) for line in json_log.read_text(encoding="utf-8").splitlines()]
-    assert len(rows) == 1
+    assert [r["phase"] for r in rows] == ["request", "response"]
     assert rows[0]["client_ip"] == "203.0.113.42"
     assert rows[0]["client_port"] == 54321
+    assert rows[1]["client_ip"] == "203.0.113.42"
+    assert rows[1]["client_port"] == 54321
 
 
 def test_instrument_fastapi_preserves_lifespan_and_flushes_on_shutdown(
@@ -444,14 +454,17 @@ def test_pure_starlette_middleware_and_route_template(daemon: DaemonHandle) -> N
 
     assert fast_logd.flush(3000)
     rows = _read_access_rows(json_log)
-    assert len(rows) == 1
-    row = rows[0]
-    assert row["route"] == "/users/{user_id}"
-    assert row["path"] == "/users/u-42"
-    assert row["trace_id"] == "st-req-1"
-    assert row["request_headers"]["authorization"] == "******"
-    assert row["request_body"]["name"] == "bob"
-    assert row["request_body"]["password"] == "******"
+    req_row = next(r for r in rows if r["phase"] == "request")
+    resp_row = next(r for r in rows if r["phase"] == "response")
+    assert resp_row["route"] == "/users/{user_id}"
+    assert resp_row["path"] == "/users/u-42"
+    assert req_row["trace_id"] == "st-req-1"
+    assert resp_row["trace_id"] == "st-req-1"
+    assert req_row["request_headers"]["authorization"] == "******"
+    assert req_row["request_body"]["name"] == "bob"
+    assert req_row["request_body"]["password"] == "******"
+    assert "request_headers" not in resp_row
+    assert "request_body" not in resp_row
 
 
 def test_instrument_starlette_preserves_lifespan_and_flushes(daemon: DaemonHandle) -> None:
@@ -545,23 +558,34 @@ def test_inbound_query_and_bidirectional_response_redaction(daemon: DaemonHandle
     assert "api_key=******&scope=read" in text
 
     rows = _read_access_rows(json_log)
-    assert len(rows) == 3
+    req_rows = [r for r in rows if r["phase"] == "request"]
+    resp_rows = [r for r in rows if r["phase"] == "response"]
+    assert len(req_rows) == 3
+    assert len(resp_rows) == 3
 
-    row1 = rows[0]
+    req1 = req_rows[0]
+    assert req1["direction"] == "inbound"
+    assert req1["query"] == "api_key=******&scope=read"
+    assert req1["request_headers"]["authorization"] == "******"
+    assert req1["request_body"]["password"] == "******"
+    assert "response_headers" not in req1
+    assert "response_body" not in req1
+
+    row1 = resp_rows[0]
     assert row1["direction"] == "inbound"
     assert row1["query"] == "api_key=******&scope=read"
-    assert row1["request_headers"]["authorization"] == "******"
-    assert row1["request_body"]["password"] == "******"
+    assert "request_headers" not in row1
+    assert "request_body" not in row1
     assert row1["response_headers"]["set-cookie"] == "******"
     assert row1["response_headers"]["x-server"] == "api-1"
     assert row1["response_body"]["access_token"] == "******"
     assert row1["response_body"]["user"] == "alice"
 
-    row2 = rows[1]
+    row2 = resp_rows[1]
     assert "response_body" not in row2
     assert "exceeds max_response_body_bytes" in row2["response_body_omitted"]
 
-    row3 = rows[2]
+    row3 = resp_rows[2]
     assert "response_body" not in row3
     assert "response_body_omitted" not in row3
 
@@ -652,15 +676,135 @@ def test_gzip_response_omitted_and_non_utf8_charset_decoded(daemon: DaemonHandle
     assert "\ufffd" not in raw_text
 
     rows = [json.loads(line) for line in raw_text.splitlines() if line.strip()]
-    r_small = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/small")
+    r_small = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/small" and r.get("phase") == "response")
     assert r_small["response_body"] == {"msg": "你好"}
 
-    r_large_outer = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/large")
+    r_large_outer = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/large" and r.get("phase") == "response")
     assert "response_body" not in r_large_outer
     assert r_large_outer["response_body_omitted"] == "content-encoding: gzip"
 
-    r_gbk = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/gbk")
+    r_gbk = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/gbk" and r.get("phase") == "response")
     assert r_gbk["response_body"] == "你好世界"
 
-    r_large_inner = next(r for r in rows if r.get("logger") == "enc.inner" and r.get("path") == "/large")
+    r_large_inner = next(r for r in rows if r.get("logger") == "enc.inner" and r.get("path") == "/large" and r.get("phase") == "response")
     assert r_large_inner["response_body"] == {"msg": "你好" * 80}
+
+
+def test_exclude_methods_case_insensitive_asgi_and_wsgi(daemon: DaemonHandle) -> None:
+    import io
+    from fastapi.responses import Response
+    from fast_logd_net import WSGIAccessLogMiddleware
+
+    json_log = daemon.log_dir / "exclude_methods.jsonl"
+    fast_logd.configure(addr=daemon.addr, file=json_log, console=False, serialize=True, level="INFO")
+
+    app = FastAPI()
+    app.add_middleware(ASGIAccessLogMiddleware, exclude_methods=("options", " head "))
+
+    @app.api_route("/items", methods=["GET", "OPTIONS", "HEAD"])
+    async def items() -> Response:
+        return Response(content=b"ok", status_code=200)
+
+    with TestClient(app) as tc:
+        assert tc.options("/items").status_code == 200
+        assert tc.head("/items").status_code == 200
+        assert tc.get("/items").status_code == 200
+
+    def wsgi_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"ok"]
+
+    wrapped = WSGIAccessLogMiddleware(wsgi_app, exclude_methods=("options",))
+    for m in ("OPTIONS", "GET"):
+        env = {
+            "REQUEST_METHOD": m,
+            "PATH_INFO": "/wsgi-items",
+            "QUERY_STRING": "",
+            "REMOTE_ADDR": "127.0.0.1",
+            "wsgi.input": io.BytesIO(b""),
+        }
+        list(wrapped(env, lambda _s, _h, _e=None: None))
+
+    fast_logd.close(2000)
+    rows = [json.loads(line) for line in json_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    asgi_rows = [r for r in rows if r.get("logger") == "asgi.access"]
+    wsgi_rows = [r for r in rows if r.get("logger") == "wsgi.access"]
+    assert [(r["method"], r["phase"]) for r in asgi_rows] == [("GET", "request"), ("GET", "response")]
+    assert [(r["method"], r["phase"]) for r in wsgi_rows] == [("GET", "request"), ("GET", "response")]
+
+
+def test_split_request_response_realtime_order_fallback_and_combined_mode(
+    daemon: DaemonHandle,
+) -> None:
+    json_log = daemon.log_dir / "split_modes.jsonl"
+    fast_logd.configure(addr=daemon.addr, file=json_log, console=False, serialize=True, level="INFO")
+    biz_log = logging.getLogger("biz.order_flow")
+
+    app_split = FastAPI()
+    app_split.add_middleware(
+        ASGIAccessLogMiddleware,
+        logger_name="split.access",
+        log_request_body=True,
+        log_response_body=True,
+    )
+
+    @app_split.post("/work")
+    async def work(payload: dict):
+        biz_log.info("inside handler user=%s", payload["user"])
+        return {"ok": True, "password": "resp-secret"}
+
+    @app_split.post("/early")
+    async def early():
+        # Deliberately return without reading request body.
+        return {"early": True}
+
+    app_combined = FastAPI()
+    app_combined.add_middleware(
+        ASGIAccessLogMiddleware,
+        logger_name="combined.access",
+        log_request_body=True,
+        log_response_body=True,
+        split_request_response=False,
+    )
+
+    @app_combined.post("/work")
+    async def work_combined(payload: dict):
+        return {"ok": True, "user": payload["user"]}
+
+    with TestClient(app_split) as tc:
+        assert tc.post("/work", json={"user": "alice", "password": "req-secret"}).status_code == 200
+        assert tc.post("/early", json={"unused": "val"}).status_code == 200
+
+    with TestClient(app_combined) as tc:
+        assert tc.post("/work", json={"user": "bob", "password": "req-secret-2"}).status_code == 200
+
+    fast_logd.close(2000)
+    raw = json_log.read_text(encoding="utf-8")
+    assert "req-secret" not in raw
+    assert "resp-secret" not in raw
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+    work_seq = [
+        (r["logger"], r.get("phase"))
+        for r in rows
+        if r.get("path") == "/work" or r.get("logger") == "biz.order_flow"
+        if r.get("logger") != "combined.access"
+    ]
+    assert work_seq == [
+        ("split.access", "request"),
+        ("biz.order_flow", None),
+        ("split.access", "response"),
+    ]
+    req_msg = next(r["msg"] for r in rows if r.get("logger") == "split.access" and r.get("path") == "/work" and r.get("phase") == "request")
+    resp_msg = next(r["msg"] for r in rows if r.get("logger") == "split.access" and r.get("path") == "/work" and r.get("phase") == "response")
+    assert req_msg.startswith("--> POST /work ")
+    assert resp_msg.startswith("<-- POST /work 200 ")
+
+    early_phases = [r["phase"] for r in rows if r.get("logger") == "split.access" and r.get("path") == "/early"]
+    assert early_phases == ["request", "response"]
+
+    combined_rows = [r for r in rows if r.get("logger") == "combined.access"]
+    assert len(combined_rows) == 1
+    assert "phase" not in combined_rows[0]
+    assert combined_rows[0]["request_body"]["password"] == "******"
+    assert combined_rows[0]["response_body"]["user"] == "bob"

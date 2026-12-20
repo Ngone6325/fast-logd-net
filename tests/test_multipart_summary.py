@@ -125,10 +125,10 @@ def test_fastapi_multipart_summary_modes(daemon: DaemonHandle) -> None:
     assert "FILE_BINARY_SECRET_BYTES" not in raw
 
     rows = _read_jsonl(json_log)
-    row_off = next(r for r in rows if r.get("logger") == "mp.off")
+    row_off = next(r for r in rows if r.get("logger") == "mp.off" and r.get("phase") == "response")
     assert "multipart" not in row_off
 
-    row_names = next(r for r in rows if r.get("logger") == "mp.names")
+    row_names = next(r for r in rows if r.get("logger") == "mp.names" and r.get("phase") == "response")
     mp_names = row_names["multipart"]
     assert mp_names["field_count"] == 2
     assert mp_names["fields"] == ["username", "password"]
@@ -147,7 +147,7 @@ def test_fastapi_multipart_summary_modes(daemon: DaemonHandle) -> None:
         "content_type": "text/plain",
     }
 
-    row_vals = next(r for r in rows if r.get("logger") == "mp.vals")
+    row_vals = next(r for r in rows if r.get("logger") == "mp.vals" and r.get("phase") == "response")
     mp_vals = row_vals["multipart"]
     assert mp_vals["fields"] == {"username": "alice", "password": "******"}
     assert mp_vals["file_count"] == 2
@@ -203,7 +203,7 @@ def test_wsgi_multipart_summary_chunked_read(daemon: DaemonHandle) -> None:
 
     raw = json_log.read_text(encoding="utf-8")
     assert "wsgi-secret-tok" not in raw
-    row = next(r for r in _read_jsonl(json_log) if r.get("logger") == "mp.wsgi")
+    row = next(r for r in _read_jsonl(json_log) if r.get("logger") == "mp.wsgi" and r.get("phase") == "response")
     assert row["multipart"]["fields"] == {"token": "******"}
     assert row["multipart"]["files"] == [
         {

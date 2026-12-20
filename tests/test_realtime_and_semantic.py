@@ -119,7 +119,7 @@ def test_asgi_sse_and_websocket_lifecycle(daemon: DaemonHandle) -> None:
 
     fast_logd.close(2000)
     rows = _read_jsonl(json_log)
-    sse_row = next(r for r in rows if r.get("path") == "/sse")
+    sse_row = next(r for r in rows if r.get("path") == "/sse" and r.get("phase") == "response")
     assert sse_row["sse"] is True
     assert sse_row["sse_events"] == 3
     assert sse_row["sse_bytes"] > 0
@@ -427,7 +427,7 @@ def test_graphql_and_jsonrpc_mcp_semantic_audit(daemon: DaemonHandle) -> None:
     other_row = next(r for r in in_rows if r.get("path") == "/other")
     assert "rpc_method" not in other_row
 
-    wsgi_row = next(r for r in rows if r.get("logger") == "sem.wsgi")
+    wsgi_row = next(r for r in rows if r.get("logger") == "sem.wsgi" and r.get("phase") == "response")
     assert wsgi_row["graphql_operation_name"] == "W" and wsgi_row["level"] == "WARNING"
 
     out_row = next(r for r in rows if r.get("logger") == "sem.out")
