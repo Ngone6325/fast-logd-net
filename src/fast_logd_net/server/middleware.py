@@ -27,8 +27,10 @@ from .._common import (
     DEFAULT_TRACE_ID_HEADERS,
     BoundedBodyBuffer,
     content_type_matches,
+    extract_content_encoding,
     make_redactor,
     normalize_header_selector,
+    normalize_payload_charset,
     redact_query_fast,
     select_raw_headers,
 )
@@ -181,6 +183,7 @@ class ASGIAccessLogMiddleware:
         raw_headers = scope.get("headers") or ()
         incoming_tid: Optional[str] = None
         content_type_raw: bytes = b""
+        req_content_encoding: Optional[str] = None
         forwarded_for: bytes = b""
         real_ip: bytes = b""
         traceparent_raw: Optional[str] = None
@@ -194,6 +197,8 @@ class ASGIAccessLogMiddleware:
                     incoming_tid = decoded
             elif kl == b"content-type":
                 content_type_raw = v
+            elif kl == b"content-encoding":
+                req_content_encoding = extract_content_encoding(v)
             elif self.w3c_trace_context and kl == b"traceparent" and traceparent_raw is None:
                 traceparent_raw = v.decode("latin-1", errors="replace")
             elif self.w3c_trace_context and kl == b"tracestate" and tracestate_raw is None:
@@ -241,13 +246,17 @@ class ASGIAccessLogMiddleware:
         active_receive: Receive = receive
 
         if method not in BODYLESS_METHODS:
-            if self.log_multipart_summary:
+            if self.log_multipart_summary and req_content_encoding is None:
                 boundary = extract_multipart_boundary(content_type_raw)
                 if boundary is not None:
                     multipart_tap = MultipartSummaryTap(
                         boundary, include_values=self.log_multipart_values
                     )
-            if (self.log_body or wants_semantic) and self._should_tap_content_type(content_type_raw):
+            if (
+                (self.log_body or wants_semantic)
+                and req_content_encoding is None
+                and self._should_tap_content_type(content_type_raw)
+            ):
                 req_body_buf = BoundedBodyBuffer(self.max_body_bytes, self.redact_sensitive)
 
         if req_body_buf is not None or multipart_tap is not None:
@@ -276,12 +285,15 @@ class ASGIAccessLogMiddleware:
         wants_resp_headers = self._log_all_resp_headers or bool(self._resp_header_whitelist)
         resp_raw_headers: Optional[list[tuple[bytes, bytes]]] = None
         resp_body_buf: Optional[BoundedBodyBuffer] = None
+        resp_ct: bytes = b""
+        resp_content_encoding: Optional[str] = None
         sse_counter: Optional[SSECounter] = None
         resp_body_ended = True
         start = time.perf_counter()
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status_code, resp_raw_headers, resp_body_buf, sse_counter, resp_body_ended
+            nonlocal status_code, resp_raw_headers, resp_body_buf, resp_ct, resp_content_encoding
+            nonlocal sse_counter, resp_body_ended
             msg_type = message.get("type")
             if msg_type == "http.response.start":
                 status_code = int(message.get("status", 200))
@@ -300,18 +312,20 @@ class ASGIAccessLogMiddleware:
                 if wants_resp_headers:
                     resp_raw_headers = headers
                 if self.log_response_body or wants_semantic or self.log_sse:
-                    resp_ct = b""
                     for hk, hv in headers:
-                        if hk.lower() == b"content-type":
+                        hkl = hk.lower()
+                        if hkl == b"content-type":
                             resp_ct = hv
-                            break
-                    if self.log_sse and b"text/event-stream" in resp_ct.lower():
-                        sse_counter = SSECounter(start)
-                        resp_body_ended = False
-                    if (self.log_response_body or wants_semantic) and self._should_tap_content_type(resp_ct):
-                        resp_body_buf = BoundedBodyBuffer(
-                            self.max_response_body_bytes, self.redact_sensitive
-                        )
+                        elif hkl == b"content-encoding":
+                            resp_content_encoding = extract_content_encoding(hv)
+                    if resp_content_encoding is None:
+                        if self.log_sse and b"text/event-stream" in resp_ct.lower():
+                            sse_counter = SSECounter(start)
+                            resp_body_ended = False
+                        if (self.log_response_body or wants_semantic) and self._should_tap_content_type(resp_ct):
+                            resp_body_buf = BoundedBodyBuffer(
+                                self.max_response_body_bytes, self.redact_sensitive
+                            )
             elif msg_type == "http.response.body":
                 chunk: bytes = message.get("body", b"")
                 if chunk:
@@ -352,6 +366,10 @@ class ASGIAccessLogMiddleware:
                 sse_incomplete=(sse_counter is not None and not resp_body_ended),
                 wants_semantic=wants_semantic,
                 multipart_tap=multipart_tap,
+                req_content_type=content_type_raw,
+                req_content_encoding=req_content_encoding,
+                resp_content_type=resp_ct,
+                resp_content_encoding=resp_content_encoding,
             )
             if ctx_token is not None:
                 TRACE_CONTEXT.reset(ctx_token)
@@ -621,17 +639,25 @@ class ASGIAccessLogMiddleware:
         sse_incomplete: bool = False,
         wants_semantic: bool = False,
         multipart_tap: Optional[MultipartSummaryTap] = None,
+        req_content_type: bytes = b"",
+        req_content_encoding: Optional[str] = None,
+        resp_content_type: bytes = b"",
+        resp_content_encoding: Optional[str] = None,
     ) -> None:
         is_slow = self.slow_request_ms is not None and duration_ms >= self.slow_request_ms
         req_bytes_peek: Optional[bytes] = None
         req_omitted = False
         if req_body_buf is not None:
             req_bytes_peek, req_omitted = req_body_buf.finish()
+            if req_bytes_peek is not None:
+                req_bytes_peek = normalize_payload_charset(req_bytes_peek, req_content_type)
 
         resp_bytes_peek: Optional[bytes] = None
         resp_omitted = False
         if resp_body_buf is not None:
             resp_bytes_peek, resp_omitted = resp_body_buf.finish()
+            if resp_bytes_peek is not None:
+                resp_bytes_peek = normalize_payload_charset(resp_bytes_peek, resp_content_type)
 
         sem_fields: dict[str, Any] = {}
         sem_level: Optional[str] = None
@@ -703,12 +729,16 @@ class ASGIAccessLogMiddleware:
         attach_trace_fields(fields, trace_id, trace_ctx)
 
         raw_payload: Optional[bytes] = None
-        if self.log_body and req_body_buf is not None:
-            if req_omitted:
-                fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
-                summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
-            else:
-                raw_payload = req_bytes_peek
+        if self.log_body:
+            if req_content_encoding is not None and method not in BODYLESS_METHODS:
+                fields["body_omitted"] = f"content-encoding: {req_content_encoding}"
+                summary = f"{summary} body=<omitted: {req_content_encoding}>"
+            elif req_body_buf is not None:
+                if req_omitted:
+                    fields["body_omitted"] = f"exceeds max_body_bytes ({self.max_body_bytes})"
+                    summary = f"{summary} body=<omitted: exceeds {self.max_body_bytes}B>"
+                else:
+                    raw_payload = req_bytes_peek
 
         extra_pairs: Optional[dict[str, Any]] = None
         selected_resp_headers = self._select_response_headers(resp_raw_headers)
@@ -717,19 +747,23 @@ class ASGIAccessLogMiddleware:
 
         extra_payloads: Optional[dict[str, bytes]] = None
         max_bytes_map: Optional[dict[str, int]] = None
-        if self.log_response_body and resp_body_buf is not None:
-            if resp_omitted:
-                fields["response_body_omitted"] = (
-                    f"exceeds max_response_body_bytes ({self.max_response_body_bytes})"
-                )
-                summary = f"{summary} response_body=<omitted: exceeds {self.max_response_body_bytes}B>"
-            elif resp_bytes_peek:
-                extra_payloads = {"response_body": resp_bytes_peek}
-                if self.max_response_body_bytes != self.max_body_bytes:
-                    max_bytes_map = {
-                        "body": self.max_body_bytes,
-                        "response_body": self.max_response_body_bytes,
-                    }
+        if self.log_response_body:
+            if resp_content_encoding is not None:
+                fields["response_body_omitted"] = f"content-encoding: {resp_content_encoding}"
+                summary = f"{summary} response_body=<omitted: {resp_content_encoding}>"
+            elif resp_body_buf is not None:
+                if resp_omitted:
+                    fields["response_body_omitted"] = (
+                        f"exceeds max_response_body_bytes ({self.max_response_body_bytes})"
+                    )
+                    summary = f"{summary} response_body=<omitted: exceeds {self.max_response_body_bytes}B>"
+                elif resp_bytes_peek:
+                    extra_payloads = {"response_body": resp_bytes_peek}
+                    if self.max_response_body_bytes != self.max_body_bytes:
+                        max_bytes_map = {
+                            "body": self.max_body_bytes,
+                            "response_body": self.max_response_body_bytes,
+                        }
 
         if multipart_tap is not None:
             mp_bytes, mp_tag = multipart_tap.finish_json_bytes()

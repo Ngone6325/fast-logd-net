@@ -598,3 +598,69 @@ def test_instrument_fastapi_forwards_auto_spawn_options(monkeypatch: pytest.Monk
     assert captured[1]["auto_spawn"] is True
     assert captured[1]["daemon_allowed_dirs"] == ["logs"]
     assert captured[1]["daemon_parent_pid"] == 1234
+
+
+def test_gzip_response_omitted_and_non_utf8_charset_decoded(daemon: DaemonHandle) -> None:
+    from fastapi.middleware.gzip import GZipMiddleware
+    from fastapi.responses import Response
+
+    json_log = daemon.log_dir / "encoding.jsonl"
+    fast_logd.configure(addr=daemon.addr, file=json_log, console=False, serialize=True, level="INFO")
+
+    # Case 1: GZipMiddleware registered BEFORE instrument_app (LIFO -> audit sits outside gzip).
+    app_outer = FastAPI()
+
+    @app_outer.get("/small")
+    async def small_outer() -> dict[str, str]:
+        return {"msg": "你好"}
+
+    @app_outer.get("/large")
+    async def large_outer() -> dict[str, str]:
+        return {"msg": "你好" * 80}
+
+    @app_outer.get("/gbk")
+    async def gbk_ep() -> Response:
+        return Response(content="你好世界".encode("gbk"), media_type="text/plain; charset=gbk")
+
+    app_outer.add_middleware(GZipMiddleware, minimum_size=100)
+    app_outer.add_middleware(ASGIAccessLogMiddleware, logger_name="enc.outer", log_response_body=True)
+
+    # Case 2: ASGIAccessLogMiddleware registered BEFORE GZipMiddleware (audit sits inside gzip).
+    app_inner = FastAPI()
+
+    @app_inner.get("/large")
+    async def large_inner() -> dict[str, str]:
+        return {"msg": "你好" * 80}
+
+    app_inner.add_middleware(ASGIAccessLogMiddleware, logger_name="enc.inner", log_response_body=True)
+    app_inner.add_middleware(GZipMiddleware, minimum_size=100)
+
+    with TestClient(app_outer) as tc:
+        assert tc.get("/small", headers={"Accept-Encoding": "gzip"}).status_code == 200
+        r_lg = tc.get("/large", headers={"Accept-Encoding": "gzip"})
+        assert r_lg.status_code == 200
+        assert r_lg.headers.get("content-encoding") == "gzip"
+        assert tc.get("/gbk", headers={"Accept-Encoding": "identity"}).status_code == 200
+
+    with TestClient(app_inner) as tc:
+        r_in = tc.get("/large", headers={"Accept-Encoding": "gzip"})
+        assert r_in.status_code == 200
+        assert r_in.headers.get("content-encoding") == "gzip"
+
+    fast_logd.close(2000)
+    raw_text = json_log.read_text(encoding="utf-8")
+    assert "\ufffd" not in raw_text
+
+    rows = [json.loads(line) for line in raw_text.splitlines() if line.strip()]
+    r_small = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/small")
+    assert r_small["response_body"] == {"msg": "你好"}
+
+    r_large_outer = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/large")
+    assert "response_body" not in r_large_outer
+    assert r_large_outer["response_body_omitted"] == "content-encoding: gzip"
+
+    r_gbk = next(r for r in rows if r.get("logger") == "enc.outer" and r.get("path") == "/gbk")
+    assert r_gbk["response_body"] == "你好世界"
+
+    r_large_inner = next(r for r in rows if r.get("logger") == "enc.inner" and r.get("path") == "/large")
+    assert r_large_inner["response_body"] == {"msg": "你好" * 80}

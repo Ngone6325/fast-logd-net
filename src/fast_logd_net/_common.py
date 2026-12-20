@@ -235,4 +235,43 @@ class BoundedBodyBuffer:
         return (payload, False)
 
 
+def extract_content_encoding(raw_value: Union[bytes, str]) -> Optional[str]:
+    """Return lowercase encoding name (e.g. `'gzip'`, `'br'`) when non-identity, else `None`."""
+    if not raw_value:
+        return None
+    enc = (
+        raw_value.decode("latin-1", errors="replace").strip().lower()
+        if isinstance(raw_value, bytes)
+        else raw_value.strip().lower()
+    )
+    if not enc or enc == "identity":
+        return None
+    return enc
+
+
+def normalize_payload_charset(
+    payload: Optional[bytes],
+    content_type_raw: Union[bytes, str],
+) -> Optional[bytes]:
+    """Convert non-UTF-8 payload bytes to UTF-8 when `Content-Type` declares a `charset`."""
+    if not payload or not content_type_raw:
+        return payload
+    raw_ct = (
+        content_type_raw
+        if isinstance(content_type_raw, bytes)
+        else content_type_raw.encode("latin-1", errors="replace")
+    )
+    ct_lower = raw_ct.lower()
+    idx = ct_lower.find(b"charset=")
+    if idx == -1:
+        return payload
+    charset = ct_lower[idx + 8 :].split(b";", 1)[0].strip().strip(b'"\'').decode("latin-1", errors="replace")
+    if not charset or charset in ("utf-8", "utf8"):
+        return payload
+    try:
+        return payload.decode(charset, errors="replace").encode("utf-8")
+    except LookupError:
+        return payload
+
+
 AnyMappingOrPairs = object
